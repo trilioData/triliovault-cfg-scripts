@@ -34,8 +34,8 @@ RUN dnf install --releasever 9.2 openstack-nova-common python3-nova python3-nova
 RUN cp -r /usr/share/virtio-win /usr/local/share/
 RUN usermod -u 42436 nova && groupmod -g 42436 nova && usermod -aG disk,libvirt,kolla nova
 RUN dnf install --releasever 9.2 python3-tvault-contego-el9 python3-s3fuse-plugin-el9 qemu-img ceph-common python3-libvirt python3-cinderclient qemu-kvm-block-rbd -y
-RUN dnf --releasever 9.2 -y update-minimal --security --sec-severity=Important --sec-severity=Critical --exclude=python3-libvirt --nobest
 RUN dnf install --releasever 9.6 --disablerepo='*' --enablerepo=rhel-9-for-x86_64-baseos-aus-rpms --enablerepo=rhel-9-for-x86_64-appstream-aus-rpms virt-v2v -y
+RUN dnf --releasever 9.2 -y update-minimal --security --sec-severity=Important --sec-severity=Critical --exclude=python3-libvirt --nobest
 
 ##Disable repos
 RUN dnf config-manager \
