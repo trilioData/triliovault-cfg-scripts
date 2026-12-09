@@ -25,7 +25,8 @@ RUN set -ex \
     && apt-get update && apt-get -y install \
         software-properties-common  apt-utils vim \
         less  iputils-ping udev qemu-utils ceph-common \
-        python3-libvirt python3-cinderclient
+        python3-libvirt python3-cinderclient \
+        cryptsetup-bin sg3-utils
 
 RUN apt-get -y upgrade --only-upgrade --with-new-pkgs --show-upgraded
 
@@ -37,6 +38,7 @@ RUN set -ex \
         python3-tvault-contego \
         fuse \
         python3-s3-fuse-plugin \
+        trilio-streaming-tools \
         nfs-common \
         python3-nova \
         python3-novaclient 

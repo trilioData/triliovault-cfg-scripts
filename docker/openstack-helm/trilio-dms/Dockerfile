@@ -39,7 +39,7 @@ RUN set -eux; \
     libfuse2 \
     default-mysql-client; \
     apt-get update && apt-get install -o Dpkg::Options::="--force-confold" --force-yes -y \
-    python3-trilio-dms python3-s3-fuse-plugin --allow-unauthenticated; \
+    python3-trilio-dms python3-s3-fuse-plugin trilio-streaming-tools --allow-unauthenticated; \
     pip3 install --no-cache-dir --upgrade pip; \
     pip3 install --no-cache-dir azure-storage-blob==12.25.1 azure-core loguru; \
     echo "user_allow_other" > /etc/fuse.conf; \
@@ -52,7 +52,6 @@ RUN mkdir -p \
     /etc/${PROJECT_DIR} \
     /opt/${PROJECT_DIR} \
     /var/log/${PROJECT_DIR} \
-    /run/dms/ \
     && chmod 777 ${TRILIO_MOUNT_DIR}
 
 # Copy and configure nova user script
@@ -67,7 +66,6 @@ RUN set -eux; \
     /etc/${PROJECT_DIR} \
     /opt/${PROJECT_DIR} \
     /var/log/${PROJECT_DIR} \
-    /run/dms/ \
     ${TRILIO_MOUNT_DIR}
 
 # Add nova to disk group

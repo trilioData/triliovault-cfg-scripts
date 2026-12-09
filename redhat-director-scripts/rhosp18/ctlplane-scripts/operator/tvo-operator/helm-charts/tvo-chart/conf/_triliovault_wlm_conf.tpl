@@ -10,7 +10,7 @@ global_job_scheduler_override = false
 helper_command = sudo /usr/bin/workloadmgr-rootwrap /etc/triliovault-wlm/rootwrap.conf privsep-helper 
 keystone_auth_version = 3
 log_config_append = /etc/triliovault-wlm/wlm_logging.conf
-max_wait_for_upload = 48
+max_wait_for_upload = {{ .Values.common.max_wait_for_upload | default 48 }}
 neutron_api_insecure = false
 fail_on_qga_freeze_failure = {{ .Values.common.fail_on_qga_freeze_failure }}
 
@@ -23,6 +23,7 @@ trustee_role  = {{ .Values.common.trustee_role }}
 use_syslog = false
 vault_data_directory = {{ .Values.common.vault_data_dir }}
 vault_data_directory_old = /var/triliovault
+progress_tracking_update_interval = {{ .Values.common.progress_tracking_update_interval | default 1200 }}
 
 workloads_workers = 4
 
@@ -71,5 +72,5 @@ ssl_ca_file = /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
 rabbit_quorum_queue = {{ .Values.rabbitmq.common.rabbit_quorum_queue }}
 rabbit_transient_quorum_queue = {{ .Values.rabbitmq.common.rabbit_transient_quorum_queue }}
 amqp_durable_queues = {{ .Values.rabbitmq.common.amqp_durable_queues }}
-heartbeat_in_pthread = false
+heartbeat_in_pthread = true
 

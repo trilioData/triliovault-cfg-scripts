@@ -23,7 +23,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # Install pre-requisite packages 
 RUN set -ex \
     && apt-get update && apt-get -y install \
-        software-properties-common  apt-utils vim  less  iputils-ping
+        software-properties-common  apt-utils vim  less  iputils-ping \
+        cryptsetup-bin sg3-utils
 
 # Install datamover packages
 COPY trilio.list /etc/apt/sources.list.d/
@@ -33,6 +34,7 @@ RUN set -ex \
         python3-tvault-contego \
         fuse \
         python3-s3-fuse-plugin \
+        trilio-streaming-tools \
         nfs-common \
         python3-nova \
         python3-novaclient 
