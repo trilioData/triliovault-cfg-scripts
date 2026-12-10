@@ -47,6 +47,12 @@ The `sql_exporter/sql-exporter-config.yaml` defines the `mysql_workloads` collec
 - `openstack_protected_vm_total` — true global `COUNT(DISTINCT vm_id)` across all projects, avoiding the double-count `sum(openstack_protected_vm)` is susceptible to when a VM's `workload_vms` rows span more than one project; not yet wired to a dashboard panel
 - `trilio_allowed_quota_value` / `trilio_quota_high_watermark` — quota tracking
 - `trilio_workload_info` / `trilio_workload_vm_info` — full workload metadata
+- `trilio_volume_backup_plan_info` / `trilio_volume_backup_plan_volume_info` — Volume Backup Plan metadata and the volumes each plan covers, mirroring `trilio_workload_info`/`trilio_workload_vm_info` for the newer (6.3+) Volume Backup Plan feature (its own `volume_backup_plan`/`volumes`/`volume_backup`/`volume_restore` tables — not a variant of the instance-workload schema)
+- `mysql_trilio_volume_backup_info` / `mysql_trilio_volume_restore_info` — Volume Backup Plan backup/restore counts by project/status, mirroring `mysql_trilio_snapshots_info`/`mysql_trilio_restore_info`
+- `mysql_trilio_volume_backup_last_updated` / `mysql_trilio_volume_restore_last_updated` — per-backup/per-restore last-status-change timestamp for Volume Backup Plans, mirroring `mysql_trilio_snapshot_last_updated`/`mysql_trilio_restore_last_updated`; power the "Failed Volume Backups"/"Failed Volume Restores" tables
+- `mysql_trilio_volume_backup_size_info` / `mysql_trilio_volume_restore_size_info` — Volume Backup Plan backup/restore size in GB by project
+- `mysql_trilio_workload_backup_staleness_hours` / `mysql_trilio_volume_backup_plan_staleness_hours` — hours since the last successful backup for each active workload / Volume Backup Plan (since creation if never successful); flags silently-stale backup coverage that a point-in-time panel can't show
+- `mysql_trilio_running_job_age_minutes` — minutes a snapshot/restore/volume backup/volume restore has spent in a running state, tagged by `JobType`; a large value flags a stuck job
 
 ## Deployment Order & Prerequisites
 
@@ -200,6 +206,19 @@ The Pod Health Overview dashboard requires kube-state-metrics to be running (ste
 
 The `PROMETHEUS_TOKEN` in the Grafana secret must be a valid bearer token with access to the Thanos Querier.
 
+### 7. Alerting (optional)
+
+`alerting/trilio-quota-alerts.yaml` is a `PrometheusRule` CR with two quota-breach alerts (80% warning,
+100% critical), deployed into `trilio-monitoring` — not `openshift-user-workload-monitoring` — following
+the same namespace-exclusion reasoning as the "Namespace split" note above (unverified for
+`ruleNamespaceSelector` specifically, but the safer, consistent choice given that confirmed ServiceMonitor
+gotcha). Apply with:
+```bash
+oc apply -f alerting/trilio-quota-alerts.yaml
+```
+Alerts fire/show in Prometheus's own UI even with no Alertmanager route configured; wiring a notification
+receiver is a separate step.
+
 ## Key Conventions
 
 - **Namespace split**: exporters (`kube-state-metrics`, `openstack_exporter`, `sql_exporter`, `rabbitmq_exporter`) land in `trilio-monitoring`; Grafana and its dashboards land in `openshift-user-workload-monitoring`. Never apply a ServiceMonitor to `openshift-user-workload-monitoring` — see "Namespace split" above for why it would be silently ignored.
@@ -209,3 +228,4 @@ The `PROMETHEUS_TOKEN` in the Grafana secret must be a valid bearer token with a
 - **ServiceMonitor scrape interval**: All exporters use 30s. Changing this also requires updating Prometheus retention or alerting rules if any exist.
 - **rabbitmq-exporter vhost filter**: `INCLUDE_VHOST=^(workloadmgr|dmapi)$` anchors the regex so only Trilio vhosts are scraped. Adjust if vhost names change.
 - **rabbitmq-exporter credentials**: The secret is not checked in with real values. Use `envsubst < rabbitmq-exporter-secret.yaml | oc apply -f -` to inject credentials at deploy time.
+- **Protected Instance info reconciliation**: the Backup Monitor dashboard's "Protected Instance info" panels (both Project and Cloud Level) no longer trust `workload_vms` alone. A VM only counts as Protected if it's both in an active workload (`trilio_workload_vm_info`/`trilio_workload_info`, `Deleted="0"`) *and* still exists in Nova (`openstack_nova_server_status`) — a VM deleted directly in OpenStack, bypassing Trilio, used to stay counted as Protected forever. The "Stale Protected VMs" table panel lists exactly which VMs this reconciliation excludes.
