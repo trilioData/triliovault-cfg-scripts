@@ -365,6 +365,266 @@ data:
                 1 AS is_active
               FROM workload_vms;
 
+          - metric_name: trilio_volume_backup_plan_info
+            type: gauge
+            help: "List of all Volume Backup Plans with metadata"
+            values:
+              - is_active
+            key_labels:
+              - Deleted
+              - ID
+              - UserID
+              - ProjectID
+              - DisplayName
+              - Status
+              - Encryption
+            query: |
+              SELECT
+                IFNULL(deleted, 0) AS Deleted,
+                id AS ID,
+                user_id AS UserID,
+                project_id AS ProjectID,
+                display_name AS DisplayName,
+                status AS Status,
+                is_encrypted AS Encryption,
+                1 AS is_active
+              FROM volume_backup_plan;
+          - metric_name: trilio_volume_backup_plan_volume_info
+            type: gauge
+            help: "List of volumes covered by a Volume Backup Plan"
+            values:
+              - is_active
+            key_labels:
+              - Deleted
+              - ID
+              - VolumeName
+              - VolumeBackupPlanID
+            query: |
+              SELECT
+                IFNULL(deleted, 0) AS Deleted,
+                id AS ID,
+                volume_name AS VolumeName,
+                volume_backup_plan_id AS VolumeBackupPlanID,
+                1 AS is_active
+              FROM volumes;
+          - metric_name: mysql_trilio_volume_backup_info
+            type: gauge
+            help: "Volume backup count by project and status"
+            key_labels:
+              - ProjectID
+              - status
+            values:
+              - count
+            query: |
+              SELECT
+                project_id AS ProjectID,
+                'successful' AS status, SUM(CASE WHEN status = 'available' THEN 1 ELSE 0 END) AS count
+              FROM volume_backup
+              GROUP BY project_id
+              UNION ALL
+              SELECT
+                project_id AS ProjectID,
+                'failed' AS status, SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS count
+              FROM volume_backup
+              GROUP BY project_id
+              UNION ALL
+              SELECT
+                project_id AS ProjectID,
+                'running' AS status, SUM(CASE WHEN status IN ('creating', 'starting', 'executing', 'uploading', 'applying_retention') THEN 1 ELSE 0 END) AS count
+              FROM volume_backup
+              GROUP BY project_id;
+          - metric_name: mysql_trilio_volume_restore_info
+            type: gauge
+            help: "Volume restore count by project and status"
+            key_labels:
+              - ProjectID
+              - status
+            values:
+              - count
+            query: |
+              SELECT
+                project_id AS ProjectID,
+                'successful' AS status, SUM(CASE WHEN status = 'available' THEN 1 ELSE 0 END) AS count
+              FROM volume_restore
+              GROUP BY project_id
+              UNION ALL
+              SELECT
+                project_id AS ProjectID,
+                'failed' AS status, SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS count
+              FROM volume_restore
+              GROUP BY project_id
+              UNION ALL
+              SELECT
+                project_id AS ProjectID,
+                'running' AS status, SUM(CASE WHEN status = 'restoring' THEN 1 ELSE 0 END) AS count
+              FROM volume_restore
+              GROUP BY project_id;
+          - metric_name: mysql_trilio_volume_backup_last_updated
+            type: gauge
+            help: "Unix timestamp (ms) of last status change per volume backup, enables Grafana time-range filtering"
+            key_labels:
+              - VolumeBackupID
+              - ProjectID
+              - VolumeBackupPlanID
+              - VolumeBackupName
+              - status
+              - error_msg
+            values:
+              - updated_at_unix
+            query: |
+              SELECT
+                id AS VolumeBackupID,
+                project_id AS ProjectID,
+                volume_backup_plan_id AS VolumeBackupPlanID,
+                display_name AS VolumeBackupName,
+                CASE
+                  WHEN status = 'available' THEN 'successful'
+                  WHEN status = 'error' THEN 'failed'
+                  ELSE 'running'
+                END AS status,
+                COALESCE(error_msg, '') AS error_msg,
+                CASE
+                  WHEN status IN ('creating', 'starting', 'executing', 'uploading', 'applying_retention')
+                    THEN UNIX_TIMESTAMP(NOW()) * 1000
+                  ELSE UNIX_TIMESTAMP(COALESCE(updated_at, created_at)) * 1000
+                END AS updated_at_unix
+              FROM volume_backup
+              WHERE status IN ('available', 'error', 'creating', 'starting', 'executing', 'uploading', 'applying_retention');
+          - metric_name: mysql_trilio_volume_restore_last_updated
+            type: gauge
+            help: "Unix timestamp (ms) of last status change per volume restore, enables Grafana time-range filtering"
+            key_labels:
+              - VolumeRestoreID
+              - ProjectID
+              - VolumeBackupPlanID
+              - VolumeBackupID
+              - VolumeRestoreName
+              - status
+              - error_msg
+            values:
+              - updated_at_unix
+            query: |
+              SELECT
+                vr.id AS VolumeRestoreID,
+                vr.project_id AS ProjectID,
+                vb.volume_backup_plan_id AS VolumeBackupPlanID,
+                vr.volume_backup_id AS VolumeBackupID,
+                vr.display_name AS VolumeRestoreName,
+                CASE
+                  WHEN vr.status = 'available' THEN 'successful'
+                  WHEN vr.status = 'error' THEN 'failed'
+                  ELSE 'running'
+                END AS status,
+                COALESCE(vr.error_msg, '') AS error_msg,
+                CASE
+                  WHEN vr.status = 'restoring'
+                    THEN UNIX_TIMESTAMP(NOW()) * 1000
+                  ELSE UNIX_TIMESTAMP(COALESCE(vr.updated_at, vr.created_at)) * 1000
+                END AS updated_at_unix
+              FROM volume_restore vr
+              JOIN volume_backup vb ON vr.volume_backup_id = vb.id
+              WHERE vr.status IN ('available', 'error', 'restoring');
+          - metric_name: mysql_trilio_volume_backup_size_info
+            type: gauge
+            help: "Aggregated volume backup size metrics by project_id"
+            values:
+              - total_uploaded_size
+            key_labels:
+              - ProjectID
+            query: |
+              SELECT
+                  project_id AS ProjectID,
+                  COUNT(id) AS total_backups,
+                  ROUND(SUM(IFNULL(uploaded_size, 0)) / 1073741824, 2) AS total_uploaded_size
+              FROM volume_backup
+              WHERE is_cleaned = 0
+              GROUP BY project_id;
+          - metric_name: mysql_trilio_volume_restore_size_info
+            type: gauge
+            help: "Aggregated volume restore (logical) size metrics by project_id"
+            values:
+              - total_restore_size
+            key_labels:
+              - ProjectID
+            query: |
+              SELECT
+                  project_id AS ProjectID,
+                  ROUND(SUM(IFNULL(restore_size, 0)) / 1073741824, 2) AS total_restore_size
+              FROM volume_restore
+              GROUP BY project_id;
+          - metric_name: mysql_trilio_workload_backup_staleness_hours
+            type: gauge
+            help: "Hours since the last successful snapshot for each active workload (since creation if never successful). Flags silently-stale backup coverage."
+            values:
+              - staleness_hours
+            key_labels:
+              - WorkloadID
+              - ProjectID
+              - WorkloadName
+            query: |
+              SELECT
+                w.id AS WorkloadID,
+                w.project_id AS ProjectID,
+                w.display_name AS WorkloadName,
+                TIMESTAMPDIFF(HOUR, COALESCE(MAX(s.updated_at), w.created_at), NOW()) AS staleness_hours
+              FROM workloads w
+              LEFT JOIN snapshots s ON s.workload_id = w.id AND s.status = 'available'
+              WHERE w.deleted = 0
+              GROUP BY w.id, w.project_id, w.display_name;
+          - metric_name: mysql_trilio_volume_backup_plan_staleness_hours
+            type: gauge
+            help: "Hours since the last successful backup for each active Volume Backup Plan (since creation if never successful). Flags silently-stale backup coverage."
+            values:
+              - staleness_hours
+            key_labels:
+              - VolumeBackupPlanID
+              - ProjectID
+              - VolumeBackupPlanName
+            query: |
+              SELECT
+                vbp.id AS VolumeBackupPlanID,
+                vbp.project_id AS ProjectID,
+                vbp.display_name AS VolumeBackupPlanName,
+                TIMESTAMPDIFF(HOUR, COALESCE(MAX(vb.updated_at), vbp.created_at), NOW()) AS staleness_hours
+              FROM volume_backup_plan vbp
+              LEFT JOIN volume_backup vb ON vb.volume_backup_plan_id = vbp.id AND vb.status = 'available'
+              WHERE vbp.deleted = 0
+              GROUP BY vbp.id, vbp.project_id, vbp.display_name;
+          - metric_name: mysql_trilio_running_job_age_minutes
+            type: gauge
+            help: "Minutes a job (snapshot/restore/volume backup/volume restore) has been in a running state. A large value indicates a stuck job."
+            values:
+              - running_minutes
+            key_labels:
+              - JobType
+              - JobID
+              - ProjectID
+              - JobName
+              - Host
+            query: |
+              SELECT
+                'snapshot' AS JobType, id AS JobID, project_id AS ProjectID, display_name AS JobName, IFNULL(host, '') AS Host,
+                TIMESTAMPDIFF(MINUTE, COALESCE(updated_at, created_at), NOW()) AS running_minutes
+              FROM snapshots
+              WHERE status IN ('executing', 'wait_to_be_uploading', 'uploading')
+              UNION ALL
+              SELECT
+                'restore', id, project_id, display_name, IFNULL(host, ''),
+                TIMESTAMPDIFF(MINUTE, COALESCE(updated_at, created_at), NOW())
+              FROM restores
+              WHERE status IN ('executing', 'wait_to_be_uploading', 'uploading')
+              UNION ALL
+              SELECT
+                'volume_backup', id, project_id, display_name, IFNULL(host, ''),
+                TIMESTAMPDIFF(MINUTE, COALESCE(updated_at, created_at), NOW())
+              FROM volume_backup
+              WHERE status IN ('creating', 'starting', 'executing', 'uploading', 'applying_retention')
+              UNION ALL
+              SELECT
+                'volume_restore', id, project_id, display_name, IFNULL(host, ''),
+                TIMESTAMPDIFF(MINUTE, COALESCE(updated_at, created_at), NOW())
+              FROM volume_restore
+              WHERE status = 'restoring';
     # Collector files specifies a list of globs. One collector definition per file.
     #collector_files: 
       #  - "*.collector.yml"

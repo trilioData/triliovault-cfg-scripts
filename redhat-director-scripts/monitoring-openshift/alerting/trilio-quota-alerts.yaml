@@ -1,0 +1,39 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: trilio-quota-alerts
+  # Namespace split (see this directory's CLAUDE.md): openshift-user-workload-monitoring
+  # excludes ServiceMonitors via its serviceMonitorNamespaceSelector because that namespace
+  # carries the openshift.io/cluster-monitoring: "true" label - Prometheus rule discovery
+  # commonly mirrors that same namespace-label exclusion for ruleNamespaceSelector, so this
+  # follows the established, already-verified-working trilio-monitoring placement rather than
+  # risking the same silent-ignore failure mode for a PrometheusRule instead of a ServiceMonitor.
+  namespace: trilio-monitoring
+spec:
+  groups:
+    - name: trilio-quota.rules
+      rules:
+        - alert: TrilioQuotaApproachingLimit
+          # trilio_allowed_quota_value < 0 means "unlimited" (see the dashboard's
+          # ∞(Unlimited) value mapping for allowed_value in -1e44..0) - excluded here
+          # so an unlimited quota never fires.
+          expr: |
+            (trilio_quota_high_watermark / trilio_allowed_quota_value) > 0.8
+            and (trilio_quota_high_watermark / trilio_allowed_quota_value) < 1
+            and trilio_allowed_quota_value > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Trilio {{ $labels.QuotaName }} quota above 80% for project {{ $labels.ProjectID }}"
+            description: "High watermark usage of {{ $labels.QuotaName }} for project {{ $labels.ProjectID }} has been above 80% of its allowed quota for more than 10 minutes."
+        - alert: TrilioQuotaBreached
+          expr: |
+            (trilio_quota_high_watermark / trilio_allowed_quota_value) >= 1
+            and trilio_allowed_quota_value > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Trilio {{ $labels.QuotaName }} quota breached for project {{ $labels.ProjectID }}"
+            description: "High watermark usage of {{ $labels.QuotaName }} for project {{ $labels.ProjectID }} has reached or exceeded its allowed quota for more than 5 minutes. New backup/restore/workload operations for this project may start failing."
