@@ -58,3 +58,11 @@ triliovault_image_registry_prefix: "{{ '' if (kolla_container_engine == 'docker'
 
 ## Set to true if your RabbitMQ cluster uses quorum queues (version >= 3.13)
 # rabbit_quorum_queue: false
+
+## Ceph clusters that issue aes256k CephX keys (Ceph Tentacle):
+## The datamover runs 'rbd map' in the compute host's kernel for S3 backups,
+## encrypted backups and S3 restores to Ceph. Kernels older than 7.0 can't load
+## aes256k keys. If the cinder Ceph key is aes256k and compute kernels are < 7.0,
+## create an extra Ceph client with an 'aes' key and the SAME caps as the cinder
+## client, and put its keyring in /etc/kolla/config/triliovault-datamover/
+## (e.g. <cluster>.client.trilio-datamover.keyring). The aes256k keyring stays in use.
