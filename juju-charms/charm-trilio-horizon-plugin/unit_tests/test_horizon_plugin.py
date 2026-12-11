@@ -103,6 +103,7 @@ class TestDmapiHandlers(test_utils.PatchHelper):
             ),
             "dashboard_available": (
                 "dashboard-plugin.available",
+                "charm.installed",
             )
         }
         when_not_patterns = {

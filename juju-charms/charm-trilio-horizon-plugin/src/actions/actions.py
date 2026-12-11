@@ -37,6 +37,7 @@ def update_trilio(*args):
     """
     with charms_openstack.charm.provide_charm_instance() as trilio_charm:
         trilio_charm.run_trilio_upgrade([])
+        trilio_charm.publish_local_settings()
         trilio_charm._assess_status()
 
 
