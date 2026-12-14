@@ -211,27 +211,10 @@
             "mode": "palette-classic"
           },
           "custom": {
-            "axisCenteredZero": false,
-            "axisColorMode": "text",
-            "axisPlacement": "auto",
-            "barAlignment": 0,
-            "drawStyle": "bars",
-            "fillOpacity": 60,
-            "gradientMode": "none",
-            "lineInterpolation": "linear",
-            "lineWidth": 1,
-            "pointSize": 5,
-            "scaleDistribution": {
-              "type": "linear"
-            },
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            },
-            "thresholdsStyle": {
-              "mode": "off"
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
             }
           },
           "mappings": []
@@ -292,10 +275,27 @@
       },
       "id": 14,
       "options": {
+        "displayLabels": [
+          "value",
+          "percent",
+          "name"
+        ],
         "legend": {
           "displayMode": "list",
           "placement": "bottom",
-          "showLegend": true
+          "showLegend": true,
+          "values": [
+            "value",
+            "percent"
+          ]
+        },
+        "pieType": "pie",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
         "tooltip": {
           "hideZeros": false,
@@ -312,16 +312,16 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "mysql_trilio_restore_info{status=~\"failed|running|successful\", ProjectID=\"$project_id\"}",
+          "expr": "count by (status) (\n  mysql_trilio_restore_last_updated{ProjectID=\"$project_id\"} >= $__from\n  and\n  mysql_trilio_restore_last_updated{ProjectID=\"$project_id\"} <= $__to\n)",
           "format": "time_series",
-          "instant": false,
+          "instant": true,
           "legendFormat": "{{status}}",
-          "range": true,
+          "range": false,
           "refId": "A"
         }
       ],
       "title": "Restore",
-      "type": "timeseries"
+      "type": "piechart"
     },
     {
       "datasource": {
@@ -1651,27 +1651,10 @@
             "mode": "palette-classic"
           },
           "custom": {
-            "axisCenteredZero": false,
-            "axisColorMode": "text",
-            "axisPlacement": "auto",
-            "barAlignment": 0,
-            "drawStyle": "bars",
-            "fillOpacity": 60,
-            "gradientMode": "none",
-            "lineInterpolation": "linear",
-            "lineWidth": 1,
-            "pointSize": 5,
-            "scaleDistribution": {
-              "type": "linear"
-            },
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            },
-            "thresholdsStyle": {
-              "mode": "off"
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
             }
           },
           "mappings": []
@@ -1732,10 +1715,27 @@
       },
       "id": 2,
       "options": {
+        "displayLabels": [
+          "value",
+          "percent",
+          "name"
+        ],
         "legend": {
           "displayMode": "list",
           "placement": "bottom",
-          "showLegend": true
+          "showLegend": true,
+          "values": [
+            "value",
+            "percent"
+          ]
+        },
+        "pieType": "pie",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
         "tooltip": {
           "hideZeros": false,
@@ -1752,16 +1752,16 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "sum by (status) (mysql_trilio_restore_info)",
+          "expr": "count by (status) (\n  mysql_trilio_restore_last_updated >= $__from\n  and\n  mysql_trilio_restore_last_updated <= $__to\n)",
           "format": "time_series",
-          "instant": false,
+          "instant": true,
           "legendFormat": "{{status}}",
-          "range": true,
+          "range": false,
           "refId": "A"
         }
       ],
       "title": "Restore",
-      "type": "timeseries"
+      "type": "piechart"
     },
     {
       "datasource": {
