@@ -33,6 +33,7 @@ def install_source_changed():
 
 @reactive.when_not('is-update-status-hook')
 @reactive.when('dashboard-plugin.available')
+@reactive.when('charm.installed')
 def dashboard_available():
     """Relation to OpenStack Dashboard principal charm complete.
     """
