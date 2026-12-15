@@ -12,9 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import os
+import subprocess
 
 import charmhelpers.contrib.openstack.utils as os_utils
+import charmhelpers.core.hookenv as hookenv
 
 import charms_openstack.charm
 import charms_openstack.plugins
@@ -49,13 +52,39 @@ class TrilioHorizonPluginBase(
     def trilio_encryption_supported(self):
         return False
 
+    def installed_package_versions(self):
+        versions = []
+        for package in self.packages:
+            try:
+                output = subprocess.check_output(
+                    ["dpkg-query", "-W",
+                     "-f=${db:Status-Status} ${Version}", package],
+                    stderr=subprocess.DEVNULL,
+                    universal_newlines=True)
+            except (subprocess.CalledProcessError, OSError):
+                output = ""
+            status, _, version = output.strip().partition(" ")
+            if status != "installed":
+                version = ""
+            versions.append("{}={}".format(package, version))
+        return ",".join(versions)
+
     def local_settings(self):
         settings = (
             "TRILIO_ENCRYPTION_SUPPORT = {}\n"
-            "OPENSTACK_ENCRYPTION_SUPPORT = {}").format(
+            "OPENSTACK_ENCRYPTION_SUPPORT = {}\n"
+            "TRILIO_HORIZON_PLUGIN_PACKAGES = \"{}\"").format(
                 self.trilio_encryption_supported(),
-                self.config['openstack-encryption-support'])
+                self.config['openstack-encryption-support'],
+                self.installed_package_versions())
         return settings
+
+    def publish_local_settings(self):
+        for rid in hookenv.relation_ids("dashboard-plugin"):
+            hookenv.relation_set(
+                relation_id=rid,
+                relation_settings={
+                    "local-settings": json.dumps(self.local_settings())})
 
 
 class TrilioHorizonPluginCharmQueens41(TrilioHorizonPluginBase):

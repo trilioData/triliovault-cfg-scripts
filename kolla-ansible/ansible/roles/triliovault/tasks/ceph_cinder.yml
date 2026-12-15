@@ -48,6 +48,30 @@
   notify:
     - Restart triliovault-datamover container
 
+# TVAULT-8056: extra Ceph keyrings for the datamover, copied next to the cinder
+# keyring. 'rbd map' (krbd) runs in the compute host's kernel, and kernels older
+# than 7.0 can't load aes256k keys ("libceph: secret too big 32"). An operator can
+# drop an aes-type keyring here; contego tries every keyring in /etc/ceph until
+# one works, so the aes256k cinder keyring stays in use for everything else.
+# Nothing is copied when the directory is absent or empty. The 'is directory'
+# guard keeps fileglob from warning on every run when the directory is absent;
+# both the test and the lookup run on the deploy host.
+- name: Copy over extra ceph keyring files for triliovault datamover
+  vars:
+    extra_keyring_dir: "{{ node_custom_config }}/triliovault-datamover"
+  copy:
+    src: "{{ item }}"
+    dest: "{{ node_config_directory }}/triliovault-datamover/ceph/{{ item | basename }}"
+    mode: "0660"
+  become: true
+  loop: "{{ query('fileglob', extra_keyring_dir ~ '/*.keyring') if extra_keyring_dir is directory else [] }}"
+  when:
+    - external_ceph_cephx_enabled | bool
+    - inventory_hostname in groups[triliovault_datamover_group]
+    - triliovault_services['triliovault-datamover'].enabled | bool
+  notify:
+    - Restart triliovault-datamover container
+
 - name: Ensuring config directory has correct owner and permission
   become: true
   file:
