@@ -1,0 +1,188 @@
+# Unit tests for trilio-backup-alerts.yaml. Run with:
+#
+#   python3 -c 'import yaml; d = yaml.safe_load(open("trilio-backup-alerts.yaml")); \
+#     yaml.safe_dump({"groups": d["spec"]["groups"]}, open("/tmp/trilio-rules.yml", "w"))'
+#   cp trilio-backup-alerts-test.yaml /tmp/ && promtool test rules /tmp/trilio-backup-alerts-test.yaml
+#
+# (promtool reads plain rule files, not PrometheusRule objects, hence the extraction step.)
+# In promtool tests time() starts at 0, so "ms timestamps" below are relative to t=0.
+rule_files:
+  - trilio-rules.yml
+evaluation_interval: 1m
+
+tests:
+  # a snapshot that failed 10 minutes in fires TrilioSnapshotFailed with its error message;
+  # an older failure (before t-1h) does not
+  - interval: 1m
+    input_series:
+      - series: 'mysql_trilio_snapshot_last_updated{ProjectID="p1",WorkloadID="w1",WorkloadName="web",SnapshotID="s1",snapshot_type="full",status="failed",error_msg="SSL validation failed",SnapshotName="x",host="c",warning_msg=""}'
+        values: '600000x120'
+      - series: 'mysql_trilio_snapshot_last_updated{ProjectID="p1",WorkloadID="w1",WorkloadName="web",SnapshotID="s0",snapshot_type="full",status="failed",error_msg="old",SnapshotName="x",host="c",warning_msg=""}'
+        values: '-7200000x120'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: TrilioSnapshotFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, ProjectID: p1, WorkloadID: w1, WorkloadName: web, SnapshotID: s1,
+                         snapshot_type: full, error_msg: "SSL validation failed"}
+            exp_annotations:
+              summary: "Trilio snapshot failed for workload web"
+              description: "full snapshot s1 of workload web (w1, project p1) failed: SSL validation failed"
+              runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+      - eval_time: 75m   # more than 1h after the failure: resolved
+        alertname: TrilioSnapshotFailed
+        exp_alerts: []
+
+  # RPO: a scheduled workload whose last success is 25h old fires; an unscheduled one does not
+  - interval: 5m
+    input_series:
+      - series: 'trilio_workload_last_success_timestamp{ProjectID="p1",WorkloadID="w1",WorkloadName="web",Status="available",backup_target="t",schedule="enabled"}'
+        values: '1x400'
+      - series: 'trilio_workload_last_success_timestamp{ProjectID="p1",WorkloadID="w2",WorkloadName="db",Status="available",backup_target="t",schedule="disabled"}'
+        values: '1x400'
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: TrilioWorkloadRPOBreached
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: TrilioWorkloadRPOBreached
+        exp_alerts:
+          - exp_labels: {severity: warning, ProjectID: p1, WorkloadID: w1, WorkloadName: web}
+            exp_annotations:
+              summary: "Trilio workload web has no successful backup for 1d 0h 59m 59s"
+              description: "Scheduled workload web (w1, project p1) has not completed a successful snapshot in the last 24h."
+              runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+
+  # a scheduled workload that never succeeded fires after 24h
+  - interval: 5m
+    input_series:
+      - series: 'trilio_workload_last_success_timestamp{ProjectID="p1",WorkloadID="w3",WorkloadName="new",Status="available",backup_target="t",schedule="enabled"}'
+        values: '0x400'
+    alert_rule_test:
+      - eval_time: 12h
+        alertname: TrilioWorkloadNeverBackedUp
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: TrilioWorkloadNeverBackedUp
+        exp_alerts:
+          - exp_labels: {severity: warning, ProjectID: p1, WorkloadID: w3, WorkloadName: new}
+            exp_annotations:
+              summary: "Trilio workload new has never been backed up"
+              description: "Scheduled workload new (w3, project p1) has had no successful snapshot for at least 24h since monitoring first saw it."
+              runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+
+  # success rate: 1 ok + 3 failed in 24h -> 25% < 90%
+  - interval: 1m
+    input_series:
+      - series: 'mysql_trilio_snapshot_last_updated{ProjectID="p1",SnapshotID="a",status="successful"}'
+        values: '60000x60'
+      - series: 'mysql_trilio_snapshot_last_updated{ProjectID="p1",SnapshotID="b",status="failed"}'
+        values: '60000x60'
+      - series: 'mysql_trilio_snapshot_last_updated{ProjectID="p1",SnapshotID="c",status="failed"}'
+        values: '60000x60'
+      - series: 'mysql_trilio_snapshot_last_updated{ProjectID="p1",SnapshotID="d",status="failed"}'
+        values: '60000x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: TrilioBackupSuccessRateLow
+        exp_alerts:
+          - exp_labels: {severity: warning, ProjectID: p1}
+            exp_annotations:
+              summary: "Trilio backup success rate in project p1 is 25%"
+              description: "Less than 90% of the snapshots that finished in project p1 during the last 24h succeeded."
+              runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+
+  # a snapshot stuck at 40% while running for 3h fires TrilioSnapshotNoProgress, not TrilioSnapshotHung
+  - interval: 5m
+    input_series:
+      - series: 'trilio_snapshot_progress_percent{ProjectID="p1",SnapshotID="s9",progress_msg="40% - Uploading vda"}'
+        values: '40x60'
+      - series: 'trilio_snapshot_duration_seconds{ProjectID="p1",SnapshotID="s9",snapshot_type="full",status="running"}'
+        values: '0+300x60'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: TrilioSnapshotNoProgress
+        exp_alerts:
+          - exp_labels: {severity: warning, ProjectID: p1, SnapshotID: s9}
+            exp_annotations:
+              summary: "Trilio snapshot s9 made no progress for 2h"
+              description: "Snapshot s9 (project p1) has been stuck at the same progress percentage for 2 hours."
+              runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+      - eval_time: 3h
+        alertname: TrilioSnapshotHung
+        exp_alerts: []
+
+  # workloadmgr-cron stopped heartbeating
+  - interval: 1m
+    input_series:
+      - series: 'trilio_wlm_service_heartbeat_age_seconds{host="ctl1",binary="workloadmgr-cron",disabled="false"}'
+        values: '5x5 60+60x20'
+      - series: 'trilio_wlm_service_heartbeat_age_seconds{host="ctl1",binary="workloadmgr-api",disabled="true"}'
+        values: '9000x25'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: TrilioWLMServiceDown
+        exp_alerts:
+          - exp_labels: {severity: critical, host: ctl1, binary: workloadmgr-cron}
+            exp_annotations:
+              summary: "workloadmgr service workloadmgr-cron on ctl1 is down"
+              description: "workloadmgr-cron on ctl1 last reported to the workloadmgr DB 10m 0s ago. Scheduled backups will not run while workloadmgr-cron or workloadmgr-workloads is down."
+              runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+
+  # sql-exporter target missing entirely
+  - interval: 1m
+    input_series:
+      - series: 'up{job="openstack-exporter"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: TrilioMonitoringExporterDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: sql-exporter}
+            exp_annotations:
+              summary: "Trilio SQL exporter cannot be scraped"
+              description: "Prometheus cannot scrape the sql-exporter: Trilio dashboards are empty and Trilio backup alerts cannot fire."
+              runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+
+  # last full took 3000s against a 1000s baseline -> regression; incremental 1500 vs 1000 does not
+  - interval: 1m
+    input_series:
+      - series: 'trilio_workload_snapshot_duration_seconds{ProjectID="p1",WorkloadID="w1",snapshot_type="full",stat="last"}'
+        values: '3000x10'
+      - series: 'trilio_workload_snapshot_duration_seconds{ProjectID="p1",WorkloadID="w1",snapshot_type="full",stat="baseline"}'
+        values: '1000x10'
+      - series: 'trilio_workload_snapshot_duration_seconds{ProjectID="p1",WorkloadID="w1",snapshot_type="incremental",stat="last"}'
+        values: '1500x10'
+      - series: 'trilio_workload_snapshot_duration_seconds{ProjectID="p1",WorkloadID="w1",snapshot_type="incremental",stat="baseline"}'
+        values: '1000x10'
+      - series: 'trilio_workload_last_success_timestamp{ProjectID="p1",WorkloadID="w1",WorkloadName="web",Status="available",backup_target="t",schedule="enabled"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TrilioSnapshotDurationRegression
+        exp_alerts:
+          - exp_labels: {severity: warning, ProjectID: p1, WorkloadID: w1, WorkloadName: web, snapshot_type: full}
+            exp_annotations:
+              summary: "Trilio full snapshots of web got much slower"
+              description: "The last successful full snapshot of workload web (w1, project p1) took 50m 0s, more than twice the average of the 10 before it. Check the 'Where snapshot time goes' panel for the phase that grew."
+              runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+
+  # hourly workload (usual gap 1h): late after 2h15m, not at 2h
+  - interval: 5m
+    input_series:
+      - series: 'trilio_workload_last_success_timestamp{ProjectID="p1",WorkloadID="w1",WorkloadName="web",Status="available",backup_target="t",schedule="enabled"}'
+        values: '1x60'
+      - series: 'trilio_workload_typical_interval_seconds{ProjectID="p1",WorkloadID="w1"}'
+        values: '3600x60'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: TrilioWorkloadBackupLate
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: TrilioWorkloadBackupLate
+        exp_alerts:
+          - exp_labels: {severity: warning, ProjectID: p1, WorkloadID: w1, WorkloadName: web}
+            exp_annotations:
+              summary: "Trilio workload web is behind its usual backup cadence"
+              description: "Scheduled workload web (w1, project p1) last backed up successfully 2h 59m 59s ago, more than twice its usual interval between backups. Scheduled runs are failing or not being triggered (check workloadmgr-cron)."
+              runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"

@@ -209,71 +209,582 @@ data:
               FROM workloadmgr.snapshots
               WHERE status IN ('executing', 'wait_to_be_uploading', 'uploading')
               GROUP BY project_id, workload_id, id, display_name;
+          # ------------------------------------------------------------------
+          # Per-operation metrics.
+          #
+          # Status buckets used by every per-operation metric below:
+          #   successful = available, mounted, mounting, unmounting (a mounted snapshot is a good backup)
+          #   failed     = error
+          #   cancelled  = cancelled
+          #   running    = anything else that is not deleted/deleting (creating, executing, uploading,
+          #                wait_to_be_uploading, restoring, cancelling, ...)
+          #
+          # error_msg / warning_msg labels are capped at 512 characters (workloadmgr allows 4096): enough for
+          # the cause, and keeps Prometheus label values small. The full text is in `workloadmgr snapshot-show`.
+          # progress_msg is workloadmgr's cumulative, newline-separated progress log: only its last line is kept.
+          #
+          # Timestamps: workloadmgr stores DATETIMEs in UTC, so epoch values are computed with
+          # TIMESTAMPDIFF(SECOND, '1970-01-01', col), which does not depend on the DB session time zone
+          # (UNIX_TIMESTAMP(col) does).
+          # ------------------------------------------------------------------
           - metric_name: mysql_trilio_snapshot_last_updated
             type: gauge
-            help: "Unix timestamp (ms) of last status change per snapshot, enables Grafana time-range filtering"
+            help: "Unix timestamp (ms) of last status change per snapshot (now() while running); enables Grafana time-range filtering and carries error/warning messages"
             key_labels:
               - SnapshotID
               - ProjectID
               - WorkloadID
+              - WorkloadName
               - SnapshotName
+              - snapshot_type
+              - host
               - status
               - error_msg
+              - warning_msg
             values:
               - updated_at_unix
             query: |
               SELECT
-                id AS SnapshotID,
-                project_id AS ProjectID,
-                workload_id AS WorkloadID,
-                display_name AS SnapshotName,
+                s.id AS SnapshotID,
+                s.project_id AS ProjectID,
+                s.workload_id AS WorkloadID,
+                COALESCE(w.display_name, '') AS WorkloadName,
+                COALESCE(s.display_name, '') AS SnapshotName,
+                COALESCE(s.snapshot_type, '') AS snapshot_type,
+                COALESCE(s.host, '') AS host,
                 CASE
-                  WHEN status = 'available' THEN 'successful'
-                  WHEN status = 'error' THEN 'failed'
+                  WHEN s.status IN ('available', 'mounted', 'mounting', 'unmounting') THEN 'successful'
+                  WHEN s.status = 'error' THEN 'failed'
+                  WHEN s.status = 'cancelled' THEN 'cancelled'
                   ELSE 'running'
                 END AS status,
-                COALESCE(error_msg, '') AS error_msg,
+                LEFT(COALESCE(s.error_msg, ''), 512) AS error_msg,
+                LEFT(COALESCE(s.warning_msg, ''), 512) AS warning_msg,
                 CASE
-                  WHEN status IN ('executing', 'wait_to_be_uploading', 'uploading')
-                    THEN UNIX_TIMESTAMP(NOW()) * 1000
-                  ELSE UNIX_TIMESTAMP(COALESCE(updated_at, created_at)) * 1000
+                  WHEN s.status IN ('available', 'mounted', 'mounting', 'unmounting', 'error', 'cancelled')
+                    THEN TIMESTAMPDIFF(SECOND, '1970-01-01', COALESCE(s.finished_at, s.updated_at, s.created_at)) * 1000
+                  ELSE UNIX_TIMESTAMP() * 1000
                 END AS updated_at_unix
-              FROM workloadmgr.snapshots
-              WHERE status IN ('available', 'error', 'executing', 'wait_to_be_uploading', 'uploading');
+              FROM workloadmgr.snapshots s
+              LEFT JOIN workloadmgr.workloads w ON w.id = s.workload_id
+              WHERE s.deleted = 0 AND s.status NOT IN ('deleted', 'deleting');
           - metric_name: mysql_trilio_restore_last_updated
             type: gauge
-            help: "Unix timestamp (ms) of last status change per restore, enables Grafana time-range filtering"
+            help: "Unix timestamp (ms) of last status change per restore (now() while running); enables Grafana time-range filtering and carries error/warning messages"
             key_labels:
               - RestoreID
               - ProjectID
               - WorkloadID
+              - WorkloadName
               - SnapshotID
               - RestoreName
+              - restore_type
+              - host
               - status
               - error_msg
+              - warning_msg
             values:
               - updated_at_unix
             query: |
               SELECT
                 r.id AS RestoreID,
                 r.project_id AS ProjectID,
-                s.workload_id AS WorkloadID,
+                COALESCE(s.workload_id, '') AS WorkloadID,
+                COALESCE(w.display_name, '') AS WorkloadName,
                 r.snapshot_id AS SnapshotID,
-                r.display_name AS RestoreName,
+                COALESCE(r.display_name, '') AS RestoreName,
+                COALESCE(r.restore_type, '') AS restore_type,
+                COALESCE(r.host, '') AS host,
                 CASE
                   WHEN r.status = 'available' THEN 'successful'
                   WHEN r.status = 'error' THEN 'failed'
+                  WHEN r.status = 'cancelled' THEN 'cancelled'
                   ELSE 'running'
                 END AS status,
-                COALESCE(r.error_msg, '') AS error_msg,
+                LEFT(COALESCE(r.error_msg, ''), 512) AS error_msg,
+                LEFT(COALESCE(r.warning_msg, ''), 512) AS warning_msg,
                 CASE
-                  WHEN r.status IN ('executing', 'wait_to_be_uploading', 'uploading')
-                    THEN UNIX_TIMESTAMP(NOW()) * 1000
-                  ELSE UNIX_TIMESTAMP(COALESCE(r.updated_at, r.created_at)) * 1000
+                  WHEN r.status IN ('available', 'error', 'cancelled')
+                    THEN TIMESTAMPDIFF(SECOND, '1970-01-01', COALESCE(r.finished_at, r.updated_at, r.created_at)) * 1000
+                  ELSE UNIX_TIMESTAMP() * 1000
                 END AS updated_at_unix
               FROM workloadmgr.restores r
-              JOIN workloadmgr.snapshots s ON r.snapshot_id = s.id
-              WHERE r.status IN ('available', 'error', 'executing', 'wait_to_be_uploading', 'uploading');
+              LEFT JOIN workloadmgr.snapshots s ON r.snapshot_id = s.id
+              LEFT JOIN workloadmgr.workloads w ON w.id = s.workload_id
+              WHERE r.deleted = 0 AND r.status NOT IN ('deleted', 'deleting');
+          - metric_name: trilio_snapshot_duration_seconds
+            type: gauge
+            help: "Wall-clock duration of each snapshot in seconds (time_taken; elapsed time so far while running). Join to mysql_trilio_snapshot_last_updated on SnapshotID."
+            key_labels:
+              - SnapshotID
+              - ProjectID
+              - snapshot_type
+              - status
+            values:
+              - duration
+            query: |
+              SELECT
+                id AS SnapshotID,
+                project_id AS ProjectID,
+                COALESCE(snapshot_type, '') AS snapshot_type,
+                CASE
+                  WHEN status IN ('available', 'mounted', 'mounting', 'unmounting') THEN 'successful'
+                  WHEN status = 'error' THEN 'failed'
+                  WHEN status = 'cancelled' THEN 'cancelled'
+                  ELSE 'running'
+                END AS status,
+                CASE
+                  WHEN status IN ('available', 'mounted', 'mounting', 'unmounting', 'error', 'cancelled')
+                    THEN COALESCE(time_taken, 0)
+                  ELSE GREATEST(TIMESTAMPDIFF(SECOND, created_at, UTC_TIMESTAMP()), 0)
+                END AS duration
+              FROM workloadmgr.snapshots
+              WHERE deleted = 0 AND status NOT IN ('deleted', 'deleting');
+          - metric_name: trilio_snapshot_data_size_bytes
+            type: gauge
+            help: "Data written to the backup target by each snapshot (snapshots.size, bytes; incremental snapshots only carry changed blocks). Join to mysql_trilio_snapshot_last_updated on SnapshotID."
+            key_labels:
+              - SnapshotID
+              - ProjectID
+              - snapshot_type
+              - status
+            values:
+              - size
+            query: |
+              SELECT
+                id AS SnapshotID,
+                project_id AS ProjectID,
+                COALESCE(snapshot_type, '') AS snapshot_type,
+                CASE
+                  WHEN status IN ('available', 'mounted', 'mounting', 'unmounting') THEN 'successful'
+                  WHEN status = 'error' THEN 'failed'
+                  WHEN status = 'cancelled' THEN 'cancelled'
+                  ELSE 'running'
+                END AS status,
+                COALESCE(size, 0) AS size
+              FROM workloadmgr.snapshots
+              WHERE deleted = 0 AND status NOT IN ('deleted', 'deleting');
+          - metric_name: trilio_restore_duration_seconds
+            type: gauge
+            help: "Wall-clock duration of each restore in seconds (time_taken; elapsed time so far while running). Join to mysql_trilio_restore_last_updated on RestoreID."
+            key_labels:
+              - RestoreID
+              - ProjectID
+              - status
+            values:
+              - duration
+            query: |
+              SELECT
+                id AS RestoreID,
+                project_id AS ProjectID,
+                CASE
+                  WHEN status = 'available' THEN 'successful'
+                  WHEN status = 'error' THEN 'failed'
+                  WHEN status = 'cancelled' THEN 'cancelled'
+                  ELSE 'running'
+                END AS status,
+                CASE
+                  WHEN status IN ('available', 'error', 'cancelled') THEN COALESCE(time_taken, 0)
+                  ELSE GREATEST(TIMESTAMPDIFF(SECOND, created_at, UTC_TIMESTAMP()), 0)
+                END AS duration
+              FROM workloadmgr.restores
+              WHERE deleted = 0 AND status NOT IN ('deleted', 'deleting');
+          - metric_name: trilio_snapshot_progress_percent
+            type: gauge
+            help: "Progress (0-100) of snapshots that are currently in progress, with the latest progress message"
+            key_labels:
+              - SnapshotID
+              - ProjectID
+              - WorkloadID
+              - WorkloadName
+              - SnapshotName
+              - snapshot_type
+              - host
+              - raw_status
+              - progress_msg
+            values:
+              - progress
+            query: |
+              SELECT
+                s.id AS SnapshotID,
+                s.project_id AS ProjectID,
+                s.workload_id AS WorkloadID,
+                COALESCE(w.display_name, '') AS WorkloadName,
+                COALESCE(s.display_name, '') AS SnapshotName,
+                COALESCE(s.snapshot_type, '') AS snapshot_type,
+                COALESCE(s.host, '') AS host,
+                s.status AS raw_status,
+                LEFT(SUBSTRING_INDEX(TRIM(TRAILING '\n' FROM COALESCE(s.progress_msg, '')), '\n', -1), 512) AS progress_msg,
+                COALESCE(s.progress_percent, 0) AS progress
+              FROM workloadmgr.snapshots s
+              LEFT JOIN workloadmgr.workloads w ON w.id = s.workload_id
+              WHERE s.deleted = 0
+                AND s.status NOT IN ('available', 'mounted', 'mounting', 'unmounting', 'error', 'cancelled', 'deleted', 'deleting');
+          - metric_name: trilio_restore_progress_percent
+            type: gauge
+            help: "Progress (0-100) of restores that are currently in progress, with the latest progress message"
+            key_labels:
+              - RestoreID
+              - ProjectID
+              - WorkloadID
+              - WorkloadName
+              - RestoreName
+              - host
+              - raw_status
+              - progress_msg
+            values:
+              - progress
+            query: |
+              SELECT
+                r.id AS RestoreID,
+                r.project_id AS ProjectID,
+                COALESCE(s.workload_id, '') AS WorkloadID,
+                COALESCE(w.display_name, '') AS WorkloadName,
+                COALESCE(r.display_name, '') AS RestoreName,
+                COALESCE(r.host, '') AS host,
+                r.status AS raw_status,
+                LEFT(SUBSTRING_INDEX(TRIM(TRAILING '\n' FROM COALESCE(r.progress_msg, '')), '\n', -1), 512) AS progress_msg,
+                COALESCE(r.progress_percent, 0) AS progress
+              FROM workloadmgr.restores r
+              LEFT JOIN workloadmgr.snapshots s ON r.snapshot_id = s.id
+              LEFT JOIN workloadmgr.workloads w ON w.id = s.workload_id
+              WHERE r.deleted = 0
+                AND r.status NOT IN ('available', 'error', 'cancelled', 'deleted', 'deleting');
+          # ------------------------------------------------------------------
+          # Daily history (last 35 days, UTC days), INCLUDING snapshots/restores that retention or a user
+          # has since deleted: workloadmgr soft-deletes (status='deleted', deleted=1) and keeps error_msg,
+          # finished_at, time_taken and size, so a deleted row with no error_msg was a successful run.
+          # Pre-aggregated per project/day so cardinality stays bounded (one series per project, day,
+          # status and type) instead of one series per snapshot.
+          # ------------------------------------------------------------------
+          - metric_name: trilio_history_day_start_ms
+            type: gauge
+            help: "Start of each UTC day (ms) that has history rows; used to filter the day-labelled history metrics on the dashboard time range"
+            key_labels:
+              - day
+            values:
+              - day_start
+            query: |
+              SELECT d.day AS day, TIMESTAMPDIFF(SECOND, '1970-01-01', d.day) * 1000 AS day_start
+              FROM (
+                SELECT DISTINCT DATE(COALESCE(finished_at, updated_at, created_at)) AS day
+                FROM workloadmgr.snapshots
+                WHERE COALESCE(finished_at, updated_at, created_at) >= UTC_TIMESTAMP() - INTERVAL 35 DAY
+                UNION
+                SELECT DISTINCT DATE(COALESCE(finished_at, updated_at, created_at)) AS day
+                FROM workloadmgr.restores
+                WHERE COALESCE(finished_at, updated_at, created_at) >= UTC_TIMESTAMP() - INTERVAL 35 DAY
+              ) d;
+          - metric_name: trilio_snapshot_daily_total
+            type: gauge
+            help: "Snapshots that finished per UTC day, last 35 days, including since-deleted ones (successful / failed / cancelled)"
+            key_labels:
+              - ProjectID
+              - day
+              - snapshot_type
+              - status
+            values:
+              - n
+            query: |
+              SELECT project_id AS ProjectID,
+                     DATE(COALESCE(finished_at, updated_at, created_at)) AS day,
+                     COALESCE(snapshot_type, '') AS snapshot_type,
+                     CASE
+                       WHEN status = 'cancelled' THEN 'cancelled'
+                       WHEN status = 'error' OR COALESCE(error_msg, '') <> '' THEN 'failed'
+                       ELSE 'successful'
+                     END AS status,
+                     COUNT(*) AS n
+              FROM workloadmgr.snapshots
+              WHERE status IN ('available', 'mounted', 'mounting', 'unmounting', 'error', 'cancelled', 'deleted')
+                AND COALESCE(finished_at, updated_at, created_at) >= UTC_TIMESTAMP() - INTERVAL 35 DAY
+              GROUP BY 1, 2, 3, 4;
+          - metric_name: trilio_snapshot_daily_duration_seconds_sum
+            type: gauge
+            help: "Sum of time_taken of successful snapshots per UTC day and type, last 35 days, including since-deleted ones; divide by trilio_snapshot_daily_total{status=\"successful\"} for the average"
+            key_labels:
+              - ProjectID
+              - day
+              - snapshot_type
+            values:
+              - s
+            query: |
+              SELECT project_id AS ProjectID,
+                     DATE(COALESCE(finished_at, updated_at, created_at)) AS day,
+                     COALESCE(snapshot_type, '') AS snapshot_type,
+                     SUM(COALESCE(time_taken, 0)) AS s
+              FROM workloadmgr.snapshots
+              WHERE status IN ('available', 'mounted', 'mounting', 'unmounting', 'deleted')
+                AND COALESCE(error_msg, '') = ''
+                AND COALESCE(finished_at, updated_at, created_at) >= UTC_TIMESTAMP() - INTERVAL 35 DAY
+              GROUP BY 1, 2, 3;
+          - metric_name: trilio_snapshot_daily_bytes_sum
+            type: gauge
+            help: "Bytes written to the backup target by successful snapshots per UTC day and type, last 35 days, including since-deleted ones"
+            key_labels:
+              - ProjectID
+              - day
+              - snapshot_type
+            values:
+              - b
+            query: |
+              SELECT project_id AS ProjectID,
+                     DATE(COALESCE(finished_at, updated_at, created_at)) AS day,
+                     COALESCE(snapshot_type, '') AS snapshot_type,
+                     SUM(COALESCE(size, 0)) AS b
+              FROM workloadmgr.snapshots
+              WHERE status IN ('available', 'mounted', 'mounting', 'unmounting', 'deleted')
+                AND COALESCE(error_msg, '') = ''
+                AND COALESCE(finished_at, updated_at, created_at) >= UTC_TIMESTAMP() - INTERVAL 35 DAY
+              GROUP BY 1, 2, 3;
+          - metric_name: trilio_restore_daily_total
+            type: gauge
+            help: "Restores that finished per UTC day, last 35 days, including since-deleted ones"
+            key_labels:
+              - ProjectID
+              - day
+              - status
+            values:
+              - n
+            query: |
+              SELECT project_id AS ProjectID,
+                     DATE(COALESCE(finished_at, updated_at, created_at)) AS day,
+                     CASE
+                       WHEN status = 'cancelled' THEN 'cancelled'
+                       WHEN status = 'error' OR COALESCE(error_msg, '') <> '' THEN 'failed'
+                       ELSE 'successful'
+                     END AS status,
+                     COUNT(*) AS n
+              FROM workloadmgr.restores
+              WHERE status IN ('available', 'error', 'cancelled', 'deleted')
+                AND COALESCE(finished_at, updated_at, created_at) >= UTC_TIMESTAMP() - INTERVAL 35 DAY
+              GROUP BY 1, 2, 3;
+          # ------------------------------------------------------------------
+          # Per-workload performance baselines (successful runs of the last 35 days, including
+          # since-deleted snapshots: see the history comment above)
+          # ------------------------------------------------------------------
+          - metric_name: trilio_workload_snapshot_duration_seconds
+            type: gauge
+            help: "Per workload and snapshot type: stat=last is the time_taken of the most recent successful snapshot, stat=baseline the average of the 10 successful ones before it (only when there are at least 3)"
+            key_labels:
+              - WorkloadID
+              - ProjectID
+              - snapshot_type
+            value_label: stat
+            values:
+              - last
+              - baseline
+            query: |
+              SELECT workload_id AS WorkloadID, project_id AS ProjectID, snapshot_type,
+                     MAX(CASE WHEN rn = 1 THEN time_taken END) AS last,
+                     AVG(CASE WHEN rn BETWEEN 2 AND 11 THEN time_taken END) AS baseline
+              FROM (
+                SELECT workload_id, project_id, COALESCE(snapshot_type, '') AS snapshot_type,
+                       COALESCE(time_taken, 0) AS time_taken,
+                       ROW_NUMBER() OVER (PARTITION BY workload_id, snapshot_type
+                                          ORDER BY COALESCE(finished_at, updated_at) DESC) AS rn
+                FROM workloadmgr.snapshots
+                WHERE status IN ('available', 'mounted', 'mounting', 'unmounting', 'deleted')
+                  AND COALESCE(error_msg, '') = ''
+                  AND COALESCE(finished_at, updated_at) >= UTC_TIMESTAMP() - INTERVAL 35 DAY
+              ) x
+              WHERE rn <= 11
+              GROUP BY workload_id, project_id, snapshot_type
+              HAVING SUM(rn BETWEEN 2 AND 11) >= 3;
+          - metric_name: trilio_workload_typical_interval_seconds
+            type: gauge
+            help: "Average gap between the last 11 successful snapshots (any type) of each workload, last 35 days, at least 4 runs: the workload's observed backup cadence"
+            key_labels:
+              - WorkloadID
+              - ProjectID
+            values:
+              - gap
+            query: |
+              SELECT workload_id AS WorkloadID, project_id AS ProjectID,
+                     TIMESTAMPDIFF(SECOND, MIN(f), MAX(f)) / (COUNT(*) - 1) AS gap
+              FROM (
+                SELECT workload_id, project_id, COALESCE(finished_at, updated_at) AS f,
+                       ROW_NUMBER() OVER (PARTITION BY workload_id ORDER BY COALESCE(finished_at, updated_at) DESC) AS rn
+                FROM workloadmgr.snapshots
+                WHERE status IN ('available', 'mounted', 'mounting', 'unmounting', 'deleted')
+                  AND COALESCE(error_msg, '') = ''
+                  AND COALESCE(finished_at, updated_at) >= UTC_TIMESTAMP() - INTERVAL 35 DAY
+              ) x
+              WHERE rn <= 11
+              GROUP BY workload_id, project_id
+              HAVING COUNT(*) >= 4;
+          - metric_name: trilio_snapshot_phase_seconds_avg
+            type: gauge
+            help: "Average seconds per snapshot phase (Quiescing instances, Creating disk snapshots, Transferring data, Committing disk changes, ...) per workload and snapshot type, from the per-VM progress_tasks timeline of successful snapshots of the last 35 days"
+            key_labels:
+              - WorkloadID
+              - ProjectID
+              - snapshot_type
+              - phase
+            values:
+              - secs
+            # progress_tasks is a JSON array of {label, started_at, finished_at, ...}; read with JSON_EXTRACT
+            # over a 0..11 index list rather than JSON_TABLE, which needs MariaDB >= 10.6
+            query: |
+              SELECT WorkloadID, ProjectID, snapshot_type, phase, AVG(secs) AS secs
+              FROM (
+                SELECT s.workload_id AS WorkloadID, s.project_id AS ProjectID,
+                       COALESCE(s.snapshot_type, '') AS snapshot_type,
+                       JSON_UNQUOTE(JSON_EXTRACT(m.value, CONCAT('$[', n.i, '].label'))) AS phase,
+                       TIMESTAMPDIFF(SECOND,
+                         CAST(REPLACE(JSON_UNQUOTE(JSON_EXTRACT(m.value, CONCAT('$[', n.i, '].started_at'))), 'T', ' ') AS DATETIME),
+                         CAST(REPLACE(JSON_UNQUOTE(JSON_EXTRACT(m.value, CONCAT('$[', n.i, '].finished_at'))), 'T', ' ') AS DATETIME)
+                       ) AS secs
+                FROM workloadmgr.snapshots s
+                JOIN workloadmgr.snapshot_vms sv ON sv.snapshot_id = s.id
+                JOIN workloadmgr.snapshot_vm_metadata m ON m.snapshot_vm_id = sv.id AND m.`key` = 'progress_tasks'
+                JOIN (SELECT 0 AS i UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
+                      UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8
+                      UNION ALL SELECT 9 UNION ALL SELECT 10 UNION ALL SELECT 11) n
+                WHERE s.status IN ('available', 'mounted', 'mounting', 'unmounting', 'deleted')
+                  AND COALESCE(s.error_msg, '') = ''
+                  AND COALESCE(s.finished_at, s.updated_at) >= UTC_TIMESTAMP() - INTERVAL 35 DAY
+                  AND JSON_EXTRACT(m.value, CONCAT('$[', n.i, '].label')) IS NOT NULL
+              ) p
+              WHERE secs IS NOT NULL AND secs >= 0
+              GROUP BY WorkloadID, ProjectID, snapshot_type, phase;
+          # ------------------------------------------------------------------
+          # Workload protection (RPO) metrics
+          # ------------------------------------------------------------------
+          - metric_name: trilio_workload_last_success_timestamp
+            type: gauge
+            help: "Unix timestamp (s) of the last successful snapshot of each live workload (0 = never backed up); time() minus this value is the workload's current RPO. schedule = enabled/disabled/unknown, read from the workload's jobschedule."
+            key_labels:
+              - WorkloadID
+              - WorkloadName
+              - ProjectID
+              - Status
+              - backup_target
+              - schedule
+            values:
+              - last_success
+            query: |
+              SELECT
+                w.id AS WorkloadID,
+                COALESCE(w.display_name, '') AS WorkloadName,
+                w.project_id AS ProjectID,
+                COALESCE(w.status, '') AS Status,
+                COALESCE(MAX(bt.value), '') AS backup_target,
+                -- jobschedule is a protocol-0 pickle of a dict; its "enabled" entry is always
+                -- serialised as  Venabled<NL>p<memo><NL>I01  (True) or  ...I00  (False)
+                CASE
+                  WHEN w.jobschedule REGEXP 'Venabled\np[0-9]+\nI0?1\n' THEN 'enabled'
+                  WHEN w.jobschedule REGEXP 'Venabled\np[0-9]+\nI0?0\n' THEN 'disabled'
+                  ELSE 'unknown'
+                END AS schedule,
+                COALESCE(TIMESTAMPDIFF(SECOND, '1970-01-01', MAX(COALESCE(s.finished_at, s.updated_at))), 0) AS last_success
+              FROM workloadmgr.workloads w
+              LEFT JOIN workloadmgr.snapshots s
+                ON s.workload_id = w.id
+               AND s.status IN ('available', 'mounted', 'mounting', 'unmounting')
+              LEFT JOIN workloadmgr.workload_metadata bt
+                ON bt.workload_id = w.id AND bt.`key` = 'backup_target_types' AND bt.deleted = 0
+              WHERE w.deleted = 0
+              GROUP BY w.id, w.display_name, w.project_id, w.status, w.jobschedule;
+          - metric_name: trilio_workload_last_snapshot_info
+            type: gauge
+            help: "Latest snapshot of each live workload: value is its start time (unix s), labels carry its status and error message"
+            key_labels:
+              - WorkloadID
+              - ProjectID
+              - SnapshotID
+              - snapshot_type
+              - status
+              - error_msg
+            values:
+              - started
+            query: |
+              SELECT WorkloadID, ProjectID, SnapshotID, snapshot_type, status, error_msg, started FROM (
+                SELECT
+                  w.id AS WorkloadID,
+                  w.project_id AS ProjectID,
+                  s.id AS SnapshotID,
+                  COALESCE(s.snapshot_type, '') AS snapshot_type,
+                  CASE
+                    WHEN s.status IN ('available', 'mounted', 'mounting', 'unmounting') THEN 'successful'
+                    WHEN s.status = 'error' THEN 'failed'
+                    WHEN s.status = 'cancelled' THEN 'cancelled'
+                    ELSE 'running'
+                  END AS status,
+                  LEFT(COALESCE(s.error_msg, ''), 512) AS error_msg,
+                  TIMESTAMPDIFF(SECOND, '1970-01-01', s.created_at) AS started,
+                  ROW_NUMBER() OVER (PARTITION BY w.id ORDER BY s.created_at DESC) AS rn
+                FROM workloadmgr.workloads w
+                JOIN workloadmgr.snapshots s ON s.workload_id = w.id
+                WHERE w.deleted = 0 AND s.status NOT IN ('deleted', 'deleting')
+              ) latest
+              WHERE rn = 1;
+          - metric_name: trilio_protected_vm_info
+            type: gauge
+            help: "One series per VM protected by a live workload (value 1); used to list unprotected instances"
+            key_labels:
+              - VMID
+              - VMName
+              - ProjectID
+              - WorkloadID
+            values:
+              - protected
+            query: |
+              SELECT
+                wv.vm_id AS VMID,
+                COALESCE(MAX(wv.vm_name), '') AS VMName,
+                w.project_id AS ProjectID,
+                w.id AS WorkloadID,
+                1 AS protected
+              FROM workloadmgr.workload_vms wv
+              JOIN workloadmgr.workloads w ON wv.workload_id = w.id
+              WHERE w.deleted = 0 AND wv.deleted = 0
+              GROUP BY wv.vm_id, w.project_id, w.id;
+          # ------------------------------------------------------------------
+          # Platform health: backup targets and WLM services
+          # ------------------------------------------------------------------
+          - metric_name: trilio_backup_target_info
+            type: gauge
+            help: "Backup target types and the target they map to (value 1); status is the target's last known status (online/offline)"
+            key_labels:
+              - BackupTargetType
+              - BackupTargetID
+              - type
+              - export
+              - status
+              - is_default
+            values:
+              - present
+            query: |
+              SELECT
+                COALESCE(btt.name, '') AS BackupTargetType,
+                bt.id AS BackupTargetID,
+                COALESCE(bt.type, '') AS type,
+                COALESCE(bt.filesystem_export, '') AS export,
+                COALESCE(bt.status, '') AS status,
+                CASE WHEN COALESCE(btt.is_default, bt.is_default, 0) THEN 'true' ELSE 'false' END AS is_default,
+                1 AS present
+              FROM workloadmgr.backup_targets bt
+              LEFT JOIN workloadmgr.backup_target_types btt
+                ON btt.backup_targets_id = bt.id AND btt.deleted = 0
+              WHERE bt.deleted = 0;
+          - metric_name: trilio_wlm_service_heartbeat_age_seconds
+            type: gauge
+            help: "Seconds since each workloadmgr service last reported to the DB (services.updated_at); workloadmgr considers a service down after service_down_time (default 60s)"
+            key_labels:
+              - host
+              - binary
+              - disabled
+            values:
+              - age
+            query: |
+              SELECT
+                host,
+                `binary`,
+                CASE WHEN disabled THEN 'true' ELSE 'false' END AS disabled,
+                GREATEST(TIMESTAMPDIFF(SECOND, COALESCE(updated_at, created_at), UTC_TIMESTAMP()), 0) AS age
+              FROM workloadmgr.services
+              WHERE deleted = 0;
           - metric_name: trilio_allowed_quota_value
             type: gauge
             help: "Allowed quota value per project and quota type"
@@ -365,6 +876,216 @@ data:
                 1 AS is_active
               FROM workload_vms;
 
+          - metric_name: trilio_volume_backup_plan_info
+            type: gauge
+            help: "List of all Volume Backup Plans with metadata"
+            values:
+              - is_active
+            key_labels:
+              - Deleted
+              - ID
+              - UserID
+              - ProjectID
+              - DisplayName
+              - Status
+              - Encryption
+            query: |
+              SELECT
+                IFNULL(deleted, 0) AS Deleted,
+                id AS ID,
+                user_id AS UserID,
+                project_id AS ProjectID,
+                display_name AS DisplayName,
+                status AS Status,
+                is_encrypted AS Encryption,
+                1 AS is_active
+              FROM volume_backup_plan;
+          - metric_name: trilio_volume_backup_plan_volume_info
+            type: gauge
+            help: "List of volumes covered by a Volume Backup Plan"
+            values:
+              - is_active
+            key_labels:
+              - Deleted
+              - ID
+              - VolumeName
+              - VolumeBackupPlanID
+            query: |
+              SELECT
+                IFNULL(deleted, 0) AS Deleted,
+                id AS ID,
+                volume_name AS VolumeName,
+                volume_backup_plan_id AS VolumeBackupPlanID,
+                1 AS is_active
+              FROM volumes;
+          - metric_name: mysql_trilio_volume_backup_info
+            type: gauge
+            help: "Volume backup count by project and status"
+            key_labels:
+              - ProjectID
+              - status
+            values:
+              - count
+            query: |
+              SELECT
+                project_id AS ProjectID,
+                'successful' AS status, SUM(CASE WHEN status = 'available' THEN 1 ELSE 0 END) AS count
+              FROM volume_backup
+              GROUP BY project_id
+              UNION ALL
+              SELECT
+                project_id AS ProjectID,
+                'failed' AS status, SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS count
+              FROM volume_backup
+              GROUP BY project_id
+              UNION ALL
+              SELECT
+                project_id AS ProjectID,
+                'running' AS status, SUM(CASE WHEN status IN ('creating', 'starting', 'executing', 'uploading', 'applying_retention') THEN 1 ELSE 0 END) AS count
+              FROM volume_backup
+              GROUP BY project_id;
+          - metric_name: mysql_trilio_volume_restore_info
+            type: gauge
+            help: "Volume restore count by project and status"
+            key_labels:
+              - ProjectID
+              - status
+            values:
+              - count
+            query: |
+              SELECT
+                project_id AS ProjectID,
+                'successful' AS status, SUM(CASE WHEN status = 'available' THEN 1 ELSE 0 END) AS count
+              FROM volume_restore
+              GROUP BY project_id
+              UNION ALL
+              SELECT
+                project_id AS ProjectID,
+                'failed' AS status, SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS count
+              FROM volume_restore
+              GROUP BY project_id
+              UNION ALL
+              SELECT
+                project_id AS ProjectID,
+                'running' AS status, SUM(CASE WHEN status = 'restoring' THEN 1 ELSE 0 END) AS count
+              FROM volume_restore
+              GROUP BY project_id;
+          - metric_name: mysql_trilio_volume_backup_last_updated
+            type: gauge
+            help: "Unix timestamp (ms) of last status change per volume backup, enables Grafana time-range filtering"
+            key_labels:
+              - VolumeBackupID
+              - ProjectID
+              - VolumeBackupPlanID
+              - VolumeBackupName
+              - status
+              - error_msg
+              - warning_msg
+            values:
+              - updated_at_unix
+            query: |
+              SELECT
+                id AS VolumeBackupID,
+                project_id AS ProjectID,
+                volume_backup_plan_id AS VolumeBackupPlanID,
+                display_name AS VolumeBackupName,
+                CASE
+                  WHEN status = 'available' THEN 'successful'
+                  WHEN status = 'error' THEN 'failed'
+                  ELSE 'running'
+                END AS status,
+                LEFT(COALESCE(error_msg, ''), 512) AS error_msg,
+                LEFT(COALESCE(warning_msg, ''), 512) AS warning_msg,
+                CASE
+                  WHEN status IN ('creating', 'starting', 'executing', 'uploading', 'applying_retention')
+                    THEN UNIX_TIMESTAMP(NOW()) * 1000
+                  ELSE UNIX_TIMESTAMP(COALESCE(updated_at, created_at)) * 1000
+                END AS updated_at_unix
+              FROM volume_backup
+              WHERE status IN ('available', 'error', 'creating', 'starting', 'executing', 'uploading', 'applying_retention');
+          - metric_name: mysql_trilio_volume_restore_last_updated
+            type: gauge
+            help: "Unix timestamp (ms) of last status change per volume restore, enables Grafana time-range filtering"
+            key_labels:
+              - VolumeRestoreID
+              - ProjectID
+              - VolumeBackupPlanID
+              - VolumeBackupID
+              - VolumeRestoreName
+              - status
+              - error_msg
+              - warning_msg
+            values:
+              - updated_at_unix
+            query: |
+              SELECT
+                vr.id AS VolumeRestoreID,
+                vr.project_id AS ProjectID,
+                vb.volume_backup_plan_id AS VolumeBackupPlanID,
+                vr.volume_backup_id AS VolumeBackupID,
+                vr.display_name AS VolumeRestoreName,
+                CASE
+                  WHEN vr.status = 'available' THEN 'successful'
+                  WHEN vr.status = 'error' THEN 'failed'
+                  ELSE 'running'
+                END AS status,
+                LEFT(COALESCE(vr.error_msg, ''), 512) AS error_msg,
+                LEFT(COALESCE(vr.warning_msg, ''), 512) AS warning_msg,
+                CASE
+                  WHEN vr.status = 'restoring'
+                    THEN UNIX_TIMESTAMP(NOW()) * 1000
+                  ELSE UNIX_TIMESTAMP(COALESCE(vr.updated_at, vr.created_at)) * 1000
+                END AS updated_at_unix
+              FROM volume_restore vr
+              JOIN volume_backup vb ON vr.volume_backup_id = vb.id
+              WHERE vr.status IN ('available', 'error', 'restoring');
+          - metric_name: mysql_trilio_volume_backup_size_info
+            type: gauge
+            help: "Aggregated volume backup size metrics by project_id"
+            values:
+              - total_uploaded_size
+            key_labels:
+              - ProjectID
+            query: |
+              SELECT
+                  project_id AS ProjectID,
+                  COUNT(id) AS total_backups,
+                  ROUND(SUM(IFNULL(uploaded_size, 0)) / 1073741824, 2) AS total_uploaded_size
+              FROM volume_backup
+              WHERE is_cleaned = 0
+              GROUP BY project_id;
+          - metric_name: mysql_trilio_volume_restore_size_info
+            type: gauge
+            help: "Aggregated volume restore (logical) size metrics by project_id"
+            values:
+              - total_restore_size
+            key_labels:
+              - ProjectID
+            query: |
+              SELECT
+                  project_id AS ProjectID,
+                  ROUND(SUM(IFNULL(restore_size, 0)) / 1073741824, 2) AS total_restore_size
+              FROM volume_restore
+              GROUP BY project_id;
+          - metric_name: mysql_trilio_volume_backup_plan_staleness_hours
+            type: gauge
+            help: "Hours since the last successful backup for each active Volume Backup Plan (since creation if never successful). Flags silently-stale backup coverage."
+            values:
+              - staleness_hours
+            key_labels:
+              - VolumeBackupPlanID
+              - ProjectID
+              - VolumeBackupPlanName
+            query: |
+              SELECT
+                vbp.id AS VolumeBackupPlanID,
+                vbp.project_id AS ProjectID,
+                vbp.display_name AS VolumeBackupPlanName,
+                TIMESTAMPDIFF(HOUR, COALESCE(MAX(vb.updated_at), vbp.created_at), NOW()) AS staleness_hours
+              FROM volume_backup_plan vbp
+              LEFT JOIN volume_backup vb ON vb.volume_backup_plan_id = vbp.id AND vb.status = 'available'
+              WHERE vbp.deleted = 0
+              GROUP BY vbp.id, vbp.project_id, vbp.display_name;
     # Collector files specifies a list of globs. One collector definition per file.
     #collector_files: 
       #  - "*.collector.yml"

@@ -1,0 +1,201 @@
+# Trilio for OpenStack backup / restore alerts for OpenShift user workload monitoring.
+#
+#   oc apply -f alerts/trilio-backup-alerts.yaml
+#
+# Rules use the metrics of sql_exporter (workloadmgr DB) and are evaluated by the user-workload
+# Thanos Ruler. Firing alerts appear in the OpenShift console (Observe -> Alerting) and in the
+# "Firing Trilio alerts" panel of the Trilio Openstack Backup Monitor dashboard; route them with an
+# AlertmanagerConfig if user-workload alert routing is enabled.
+#
+# Thresholds (RPO 24h, hung job 6h / 2h without progress, success rate 90%, quota 90%, duration 2x
+# baseline, late = 2x the workload's usual backup interval) are
+# starting points: tune them to the cloud's backup policy.
+#
+# runbook_url points to the DevOps Reference Document for T4O; its section 12 (symptom -> root cause)
+# covers the failure modes these alerts surface.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: trilio-backup-alerts
+  namespace: trilio-monitoring
+spec:
+  groups:
+    - name: trilio-backup-operations
+      interval: 1m
+      rules:
+        - alert: TrilioSnapshotFailed
+          # one alert per failed snapshot; stays active for 1h after the failure
+          expr: |
+            max by (ProjectID, WorkloadID, WorkloadName, SnapshotID, snapshot_type, error_msg) (
+              mysql_trilio_snapshot_last_updated{status="failed"} > (time() - 3600) * 1000
+            )
+          labels:
+            severity: warning
+          annotations:
+            summary: "Trilio snapshot failed for workload {{ $labels.WorkloadName }}"
+            description: "{{ $labels.snapshot_type }} snapshot {{ $labels.SnapshotID }} of workload {{ $labels.WorkloadName }} ({{ $labels.WorkloadID }}, project {{ $labels.ProjectID }}) failed: {{ $labels.error_msg }}"
+            runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+        - alert: TrilioRestoreFailed
+          expr: |
+            max by (ProjectID, WorkloadID, WorkloadName, RestoreID, RestoreName, error_msg) (
+              mysql_trilio_restore_last_updated{status="failed"} > (time() - 3600) * 1000
+            )
+          labels:
+            severity: warning
+          annotations:
+            summary: "Trilio restore {{ $labels.RestoreName }} failed"
+            description: "Restore {{ $labels.RestoreID }} of workload {{ $labels.WorkloadName }} (project {{ $labels.ProjectID }}) failed: {{ $labels.error_msg }}"
+            runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+        - alert: TrilioBackupSuccessRateLow
+          # per project, over the last 24h, only when at least 3 snapshots finished
+          expr: |
+            (
+              100 * (
+                count by (ProjectID) (mysql_trilio_snapshot_last_updated{status="successful"} > (time() - 86400) * 1000)
+                or
+                0 * count by (ProjectID) (mysql_trilio_snapshot_last_updated{status="failed"} > (time() - 86400) * 1000)
+              )
+              / count by (ProjectID) (mysql_trilio_snapshot_last_updated{status=~"successful|failed"} > (time() - 86400) * 1000)
+            ) < 90
+            and on (ProjectID)
+            count by (ProjectID) (mysql_trilio_snapshot_last_updated{status=~"successful|failed"} > (time() - 86400) * 1000) >= 3
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Trilio backup success rate in project {{ $labels.ProjectID }} is {{ $value | printf \"%.0f\" }}%"
+            description: "Less than 90% of the snapshots that finished in project {{ $labels.ProjectID }} during the last 24h succeeded."
+            runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+        - alert: TrilioSnapshotHung
+          expr: |
+            max by (ProjectID, SnapshotID) (trilio_snapshot_duration_seconds{status="running"}) > 6 * 3600
+          labels:
+            severity: warning
+          annotations:
+            summary: "Trilio snapshot {{ $labels.SnapshotID }} has been running for {{ $value | humanizeDuration }}"
+            description: "Snapshot {{ $labels.SnapshotID }} (project {{ $labels.ProjectID }}) has been in progress for more than 6 hours."
+            runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+        - alert: TrilioSnapshotNoProgress
+          # progress_msg is a label, so compare the per-snapshot max progress over a subquery
+          expr: |
+            changes((max by (ProjectID, SnapshotID) (trilio_snapshot_progress_percent))[2h:5m]) == 0
+            and on (SnapshotID)
+            max by (SnapshotID) (trilio_snapshot_duration_seconds{status="running"}) > 2 * 3600
+          labels:
+            severity: warning
+          annotations:
+            summary: "Trilio snapshot {{ $labels.SnapshotID }} made no progress for 2h"
+            description: "Snapshot {{ $labels.SnapshotID }} (project {{ $labels.ProjectID }}) has been stuck at the same progress percentage for 2 hours."
+            runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+        - alert: TrilioSnapshotDurationRegression
+          # last successful run more than twice the average of the 10 before it (and over 15 min)
+          expr: |
+            (
+              max by (ProjectID, WorkloadID, snapshot_type) (trilio_workload_snapshot_duration_seconds{stat="last"})
+                > 2 * max by (ProjectID, WorkloadID, snapshot_type) (trilio_workload_snapshot_duration_seconds{stat="baseline"})
+              and
+              max by (ProjectID, WorkloadID, snapshot_type) (trilio_workload_snapshot_duration_seconds{stat="last"}) > 900
+            )
+            * on (WorkloadID) group_left (WorkloadName)
+            (max by (WorkloadID, WorkloadName) (trilio_workload_last_success_timestamp) * 0 + 1)
+          labels:
+            severity: warning
+          annotations:
+            summary: "Trilio {{ $labels.snapshot_type }} snapshots of {{ $labels.WorkloadName }} got much slower"
+            description: "The last successful {{ $labels.snapshot_type }} snapshot of workload {{ $labels.WorkloadName }} ({{ $labels.WorkloadID }}, project {{ $labels.ProjectID }}) took {{ $value | humanizeDuration }}, more than twice the average of the 10 before it. Check the 'Where snapshot time goes' panel for the phase that grew."
+            runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+        - alert: TrilioRestoreHung
+          expr: |
+            max by (ProjectID, RestoreID) (trilio_restore_duration_seconds{status="running"}) > 6 * 3600
+          labels:
+            severity: warning
+          annotations:
+            summary: "Trilio restore {{ $labels.RestoreID }} has been running for {{ $value | humanizeDuration }}"
+            description: "Restore {{ $labels.RestoreID }} (project {{ $labels.ProjectID }}) has been in progress for more than 6 hours."
+            runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+
+    - name: trilio-backup-protection
+      interval: 5m
+      rules:
+        - alert: TrilioWorkloadRPOBreached
+          # scheduled workloads whose last successful snapshot is older than 24h
+          expr: |
+            time() - max by (ProjectID, WorkloadID, WorkloadName) (
+              trilio_workload_last_success_timestamp{schedule="enabled"} > 0
+            ) > 24 * 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Trilio workload {{ $labels.WorkloadName }} has no successful backup for {{ $value | humanizeDuration }}"
+            description: "Scheduled workload {{ $labels.WorkloadName }} ({{ $labels.WorkloadID }}, project {{ $labels.ProjectID }}) has not completed a successful snapshot in the last 24h."
+            runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+        - alert: TrilioWorkloadBackupLate
+          # scheduled workload behind its own observed cadence (2 x usual gap + 15 min), long before a 24h RPO
+          expr: |
+            (time() - max by (ProjectID, WorkloadID, WorkloadName) (trilio_workload_last_success_timestamp{schedule="enabled"} > 0))
+              > on (WorkloadID) group_left ()
+            (2 * max by (WorkloadID) (trilio_workload_typical_interval_seconds) + 900)
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Trilio workload {{ $labels.WorkloadName }} is behind its usual backup cadence"
+            description: "Scheduled workload {{ $labels.WorkloadName }} ({{ $labels.WorkloadID }}, project {{ $labels.ProjectID }}) last backed up successfully {{ $value | humanizeDuration }} ago, more than twice its usual interval between backups. Scheduled runs are failing or not being triggered (check workloadmgr-cron)."
+            runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+        - alert: TrilioWorkloadNeverBackedUp
+          expr: |
+            max by (ProjectID, WorkloadID, WorkloadName) (trilio_workload_last_success_timestamp{schedule="enabled"}) == 0
+          for: 24h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Trilio workload {{ $labels.WorkloadName }} has never been backed up"
+            description: "Scheduled workload {{ $labels.WorkloadName }} ({{ $labels.WorkloadID }}, project {{ $labels.ProjectID }}) has had no successful snapshot for at least 24h since monitoring first saw it."
+            runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+        - alert: TrilioQuotaNearlyExhausted
+          expr: |
+            100 * sum by (ProjectID) (mysql_trilio_backup_size_info)
+              / on (ProjectID) max by (ProjectID) (trilio_allowed_quota_value{QuotaName="Storage"} > 0) > 90
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Trilio storage quota of project {{ $labels.ProjectID }} is {{ $value | printf \"%.0f\" }}% used"
+            description: "Snapshots will start failing once the project's Trilio storage high watermark is reached."
+            runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+
+    - name: trilio-platform
+      interval: 1m
+      rules:
+        - alert: TrilioWLMServiceDown
+          expr: |
+            max by (host, binary) (trilio_wlm_service_heartbeat_age_seconds{disabled="false"}) > 120
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "workloadmgr service {{ $labels.binary }} on {{ $labels.host }} is down"
+            description: "{{ $labels.binary }} on {{ $labels.host }} last reported to the workloadmgr DB {{ $value | humanizeDuration }} ago. Scheduled backups will not run while workloadmgr-cron or workloadmgr-workloads is down."
+            runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+        - alert: TrilioBackupTargetOffline
+          expr: |
+            max by (BackupTargetID, type, export) (trilio_backup_target_info{status!="online"})
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Trilio backup target {{ $labels.export }} is not online"
+            description: "Backup target {{ $labels.BackupTargetID }} ({{ $labels.type }}, {{ $labels.export }}) is reported as not online by workloadmgr."
+            runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
+        - alert: TrilioMonitoringExporterDown
+          # without the SQL exporter every other Trilio alert goes silent
+          expr: |
+            max by (job) (up{job="sql-exporter"}) == 0 or absent(up{job="sql-exporter"})
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Trilio SQL exporter cannot be scraped"
+            description: "Prometheus cannot scrape the sql-exporter: Trilio dashboards are empty and Trilio backup alerts cannot fire."
+            runbook_url: "https://triliodata.atlassian.net/wiki/spaces/TVO/pages/5125144595/DevOps+Reference+Document+for+Trilio+for+OpenStack"
