@@ -35,24 +35,41 @@ rabbitmq-exporter ──polls──> RabbitMQ management API (port 15671 HTTPS) 
 
 ### SQL Exporter Metrics
 
+Per-operation metrics share one status classification: `successful` = available/mounted/mounting/unmounting, `failed` = error, `cancelled` = cancelled, `running` = anything else except deleted/deleting. Epoch values are computed with `TIMESTAMPDIFF(SECOND, '1970-01-01', col)` because workloadmgr DATETIMEs are UTC and `UNIX_TIMESTAMP(col)` would apply the DB session time zone. `error_msg` / `warning_msg` labels are capped at 512 characters (the column allows 4096): longer messages are mostly shell commands (e.g. the nbdkit restore error) that made table rows unreadably tall, and long label values bloat Prometheus.
+
 The `sql_exporter/sql-exporter-config.yaml` defines the `mysql_workloads` collector, querying the `workloadmgr` database for:
 - `mysql_trilio_snapshots_info` — snapshot counts by project/status (successful, failed, running)
 - `mysql_trilio_restore_info` — restore counts by project/status
 - `mysql_trilio_backup_size_info` — backup size in GB by project
 - `mysql_trilio_restore_size_info` — logical (restore) size in GB by project; same underlying `snapshots.restore_size` column the `mysql_trilio_backup_size_info` query already selects as `total_restore_size` but never exposed as a metric value, so it's split into its own metric rather than added as a second `values` column (which would require `value_label` and silently change what `sum(mysql_trilio_backup_size_info)` returns for every existing panel)
 - `mysql_trilio_snapshots_status` — per-snapshot detail with workload/snapshot IDs
-- `mysql_trilio_snapshot_last_updated` — per-snapshot last-status-change timestamp, enables Grafana time-range filtering on the Backup Monitor dashboard
-- `mysql_trilio_restore_last_updated` — per-restore last-status-change timestamp, mirrors `mysql_trilio_snapshot_last_updated`; powers the "Failed Restores" table on the Backup Monitor dashboard
+- `mysql_trilio_snapshot_last_updated` — one series per (not deleted) snapshot; value = finish time in **ms** (now() while running) so panels filter on `>= $__from <= $__to`. Labels carry `WorkloadName`, `snapshot_type`, `host`, `status`, `error_msg`, `warning_msg`. This is the backbone of almost every Backup Monitor panel
+- `mysql_trilio_restore_last_updated` — the same for restores (`restore_type`, `host`, `error_msg`, `warning_msg`)
+- `trilio_snapshot_duration_seconds` / `trilio_restore_duration_seconds` — per-operation `time_taken` (elapsed so far while running); minimal labels, joined to the `*_last_updated` series on `SnapshotID` / `RestoreID`
+- `trilio_snapshot_data_size_bytes` — bytes each snapshot wrote to the backup target (`snapshots.size`)
+- `trilio_snapshot_progress_percent` / `trilio_restore_progress_percent` — in-progress operations only; value = `progress_percent`, labels `raw_status` and `progress_msg` (only the **last line** of workloadmgr's cumulative, newline-separated progress log)
+- `trilio_workload_last_success_timestamp` — per live workload, unix **seconds** of its last successful snapshot (0 = never); `time() - value` is the workload's RPO. Also carries the workload `Status`, its `backup_target` (from `workload_metadata.backup_target_types`) and `schedule` = enabled/disabled/unknown. `workloads.jobschedule` is a protocol-0 pickle; its `enabled` key is always serialised as `Venabled\np<memo>\nI01` (or `I00`), so a SQL `REGEXP` reads it without unpickling. RPO breaches (dashboard and alert) only count `schedule="enabled"` workloads; unscheduled workloads are reported separately
+- `trilio_workload_last_snapshot_info` — the latest snapshot of each live workload (status + error message), value = its start time in seconds
+- `trilio_protected_vm_info` — one series per (VM, workload); the dashboard lists unprotected instances as `openstack_nova_server_status unless on(id)` this metric
+- `trilio_snapshot_daily_total` / `trilio_restore_daily_total` — finished operations per project, **UTC day** (`day` label, `YYYY-MM-DD`), status (and snapshot type) over the last 35 days, **including since-deleted rows**. workloadmgr soft-deletes snapshots (`status='deleted'`, `deleted=1`) and keeps `error_msg`, `finished_at`, `time_taken` and `size`, so a deleted row with an empty `error_msg` was a successful run. Without this, retention prunes most history (on the Kolla lab, 36 retained vs 231 run in 35 days) and per-day trends shrink to the retained snapshots
+- `trilio_snapshot_daily_duration_seconds_sum` / `trilio_snapshot_daily_bytes_sum` — per day and type, successful snapshots only; average duration = sum / `trilio_snapshot_daily_total{status="successful"}`
+- `trilio_workload_snapshot_duration_seconds{stat="last"|"baseline"}` — per workload and type: the last successful run and the average of the 10 successful runs before it (pruned included, only when at least 3); drives the duration-regression column and `TrilioSnapshotDurationRegression`. Uses sql_exporter `value_label: stat` to emit both values from one query
+- `trilio_workload_typical_interval_seconds` — a workload's observed cadence: average gap between its last 11 successful snapshots (at least 4). The dashboard's LATE state and `TrilioWorkloadBackupLate` use `2 x interval + 15m`, which catches a stopped hourly schedule hours before a 24h RPO breach, without parsing the jobschedule pickle's hourly/daily/weekly policy
+- `trilio_snapshot_phase_seconds_avg{phase}` — average seconds per workloadmgr phase (`Quiescing instances`, `Creating disk snapshots`, `Calculating snapshot size`, `Transferring data`, `Committing disk changes`) per workload and type, parsed from the per-VM `snapshot_vm_metadata` key `progress_tasks` (a JSON timeline with `started_at`/`finished_at` per phase). Read with `JSON_EXTRACT` over an index list, not `JSON_TABLE` (needs MariaDB 10.6+; the RHOSO Galera may be older). Separates throughput-bound backups (Transferring data) from backup-target-bound ones (Committing disk changes = merging into the image chain on the target)
+- `trilio_history_day_start_ms` — start of each history day in ms; dashboard history panels filter with `... and on(day) (trilio_history_day_start_ms >= $__from - 86399999 <= $__to)` because a `day` label cannot be compared to the time range directly
+- `trilio_backup_target_info` — backup target types → target (kind, export, online/offline, default)
+- `trilio_wlm_service_heartbeat_age_seconds` — seconds since each workloadmgr service updated `services.updated_at`; > 60s (`service_down_time`) means workloadmgr itself treats it as down
 - `openstack_protected_vm` — count of unique VMs in active workloads per project
 - `openstack_protected_vm_total` — true global `COUNT(DISTINCT vm_id)` across all projects, avoiding the double-count `sum(openstack_protected_vm)` is susceptible to when a VM's `workload_vms` rows span more than one project; not yet wired to a dashboard panel
 - `trilio_allowed_quota_value` / `trilio_quota_high_watermark` — quota tracking
 - `trilio_workload_info` / `trilio_workload_vm_info` — full workload metadata
-- `trilio_volume_backup_plan_info` / `trilio_volume_backup_plan_volume_info` — Volume Backup Plan metadata and the volumes each plan covers, mirroring `trilio_workload_info`/`trilio_workload_vm_info` for the newer (6.3+) Volume Backup Plan feature (its own `volume_backup_plan`/`volumes`/`volume_backup`/`volume_restore` tables — not a variant of the instance-workload schema)
+- `trilio_volume_backup_plan_info` / `trilio_volume_backup_plan_volume_info` — Volume Backup Plan metadata and the volumes each plan covers (its own `volume_backup_plan`/`volumes`/`volume_backup`/`volume_restore` tables, not a variant of the instance-workload schema), mirroring `trilio_workload_info`/`trilio_workload_vm_info`
 - `mysql_trilio_volume_backup_info` / `mysql_trilio_volume_restore_info` — Volume Backup Plan backup/restore counts by project/status, mirroring `mysql_trilio_snapshots_info`/`mysql_trilio_restore_info`
-- `mysql_trilio_volume_backup_last_updated` / `mysql_trilio_volume_restore_last_updated` — per-backup/per-restore last-status-change timestamp for Volume Backup Plans, mirroring `mysql_trilio_snapshot_last_updated`/`mysql_trilio_restore_last_updated`; power the "Failed Volume Backups"/"Failed Volume Restores" tables
+- `mysql_trilio_volume_backup_last_updated` / `mysql_trilio_volume_restore_last_updated` — per-backup/per-restore last-status-change timestamp for Volume Backup Plans, mirroring `mysql_trilio_snapshot_last_updated`/`mysql_trilio_restore_last_updated`; `error_msg`/`warning_msg` are `LEFT(..., 512)`-capped the same way, since `volume_backup`/`volume_restore` allow the same 4096-char columns. Powers the "Failed volume backups"/"Failed volume restores" tables
 - `mysql_trilio_volume_backup_size_info` / `mysql_trilio_volume_restore_size_info` — Volume Backup Plan backup/restore size in GB by project
-- `mysql_trilio_workload_backup_staleness_hours` / `mysql_trilio_volume_backup_plan_staleness_hours` — hours since the last successful backup for each active workload / Volume Backup Plan (since creation if never successful); flags silently-stale backup coverage that a point-in-time panel can't show
-- `mysql_trilio_running_job_age_minutes` — minutes a snapshot/restore/volume backup/volume restore has spent in a running state, tagged by `JobType`; a large value flags a stuck job
+- `mysql_trilio_volume_backup_plan_staleness_hours` — hours since the last successful backup for each active Volume Backup Plan (since creation if never successful)
+  - Deliberately **not** ported from the pre-merge branch: `mysql_trilio_workload_backup_staleness_hours` (one Prometheus series + one SQL query per active workload, purely redundant with the already-exported `trilio_workload_last_success_timestamp`, which the richer "Workload protection status" panel already derives RPO/staleness from via PromQL) and `mysql_trilio_running_job_age_minutes` (a generic cross-feature stuck-job metric, out of Volume Backup Plan scope and overlapping with the existing `TrilioSnapshotHung`/`TrilioRestoreHung` alert logic). Skipping both avoided adding SQL queries and Prometheus series that duplicate data already being collected
+  - Quota types (`project_quota_types`) are generic across both features — no separate Volume Backup Plan quota metric was needed; the existing "Trilio quota usage" table already covers it
 
 ## Deployment Order & Prerequisites
 
@@ -156,7 +173,21 @@ Steps to add a second instance (e.g. for `compute-0`):
 
 **Note**: If a NetworkPolicy in the `trilio-openstack` namespace blocks ingress, add an ingress rule allowing TCP 15671 before deploying.
 
-### 6. Grafana
+### 6. Alerts (PrometheusRule)
+
+```bash
+oc apply -f alerts/trilio-backup-alerts.yaml
+```
+14 rules in three groups: failed snapshot/restore (one alert per operation, active for 1h, carries `error_msg`), success rate < 90% per project over 24h, hung (> 6h) or stalled (no progress change in 2h) jobs, a full/incremental run taking more than 2x its workload baseline, a scheduled workload behind 2x its usual backup interval, RPO breach / never backed up (scheduled workloads only), storage quota > 90%, WLM service heartbeat > 120s, backup target offline, and sql-exporter down (which otherwise silences every other Trilio alert). The dashboard's **Firing Trilio alerts** panel reads `ALERTS{alertname=~"Trilio.+"}`, so it stays empty until the rule is applied.
+
+`alerts/trilio-backup-alerts-test.yaml` holds `promtool test rules` unit tests for the firing / not-firing / resolve paths (instructions in its header). Run them after any rule change; promtool needs the plain rule groups, not the PrometheusRule object. `TrilioSnapshotNoProgress` uses `changes(max by (ProjectID, SnapshotID) (...)[2h:5m])` because `progress_msg` is a label, so each new progress step is a new series and a plain `changes()` would never see a change.
+
+```bash
+oc apply -f alerts/trilio-quota-alerts.yaml
+```
+Two broader quota rules (`TrilioQuotaApproachingLimit` at 80%, `TrilioQuotaBreached` at 100%) that cover **every** `project_quota_types` entry (Workloads, Snapshots, VMs, Volumes, Storage — both instance-workload and Volume Backup Plan usage share the same `Storage` quota type) via `trilio_quota_high_watermark` / `trilio_allowed_quota_value`. This is complementary, not redundant, with `TrilioQuotaNearlyExhausted` in `trilio-backup-alerts.yaml`: that one is Storage-only, single-tier (90%), computed straight from `mysql_trilio_backup_size_info` instead of the watermark metric. Kept both rather than merging them to avoid touching already-reviewed alert logic for a change outside Volume Backup Plan scope.
+
+### 7. Grafana
 
 Create the credentials secret (base64-encode the values):
 ```bash
@@ -167,9 +198,19 @@ oc apply -f grafana/grafana-datasource.yaml
 
 #### Grafana Dashboards
 
+**Trilio Openstack Backup Monitor design** (`TrilioGrafanaDashboard.json`, uid `T4O`): a single scope-aware dashboard, not separate project and cloud sections. The `project` variable is multi-select with **All = the whole cloud** (`allValue: .*`, so projects deleted from Keystone that still own workloads are included), and every query filters on `ProjectID=~"$project"`. Sections: SLA tiles (labels inside the tile: a w=3 panel title truncates) → firing Trilio alerts → activity & performance (status donuts, snapshots per day, per-snapshot duration/size scatter, duration by workload) → failures (top failure reasons grouped by `error_msg`, failed snapshot/restore tables, warnings) → in progress → workload RPO & coverage → **Volume Backup Plan protection & activity** (status donuts, plan/size stats, failed volume backup/restore tables, staleness table — same project-scope-aware pattern as the rest of the dashboard, built directly from the Volume Backup Plan metrics above) → per-project summary → capacity & quotas (quota table: used, allowed, high watermark, %) → platform health (WLM heartbeats, exporter scrape state) → status-filtered drill-down lists. Things that are easy to break when editing it:
+- Panels use the `${datasource}` variable, never a hard-coded datasource uid (the RHOSO GrafanaDatasource uid is generated per install).
+- Trend panels (**Snapshots per day**, **Daily success rate**, **Average snapshot duration per day**, **Data written per day**) are instant queries over the day-aggregated history metrics; the `day` label is converted to a time field client-side (`convertFieldType` with `dateFormat: YYYY-MM-DD`). The duration scatter plots individual retained snapshots the same way. Do not turn these into range queries: OpenShift UWM Prometheus keeps only 24h by default, so a range query cannot show a 7/30-day trend. **Concurrent operations** is the one deliberate range query (recent load only); it falls back to `0 * max(up{job="sql-exporter"} == 1)` rather than `vector(0)` so it does not draw zeros for periods Prometheus has no data for.
+- Project names come from joining `openstack_identity_project_info` on `ProjectID` (`... * on(ProjectID) group_left(project) ... or on(ProjectID) label_replace(..., "project", "$1", "ProjectID", ...)`); the `or` branch keeps rows for projects Keystone no longer knows, labelled with their ID.
+- Tables use `max by (<explicit labels>)` so OpenShift's extra target labels (`namespace`, `pod`, `service`, `endpoint`, `prometheus` ...) never show up as columns.
+- Tiles and donut slices link to the drill-down tables with `viewPanel=panel-<id>` — panel ids are referenced from links, so renumbering panels breaks the links.
+- Grafana 12 tables grow the **whole row** when any column wraps text: only the failure tables wrap `error_msg`; the drill-down lists keep messages on one line (hover → inspect for full text).
+- `label_replace` on `error_msg` must use `(?s)(.*)`: RE2's `.` does not match newlines and the label is silently left unset.
+- Storage quota (`trilio_allowed_quota_value{QuotaName="Storage"}`) is in **GiB**, the same unit as `mysql_trilio_backup_size_info`.
+
 Each dashboard is stored as a JSON file and loaded via a ConfigMap + GrafanaDashboard CR pair.
 
-**Trilio Backup/Restore Dashboard** (SQL exporter + openstack-exporter metrics):
+**Trilio Backup/Restore Dashboard** (SQL exporter + openstack-exporter metrics; ~180 KB, so use `oc create configmap` or `oc create configmap --dry-run=client -o yaml | oc replace -f -` — `oc apply` stores a copy in the 256 KB `last-applied-configuration` annotation):
 ```bash
 oc create configmap trilio-backup-dashboard \
   --from-file=dashboard.json=grafana/TrilioGrafanaDashboard.json \
@@ -206,19 +247,6 @@ The Pod Health Overview dashboard requires kube-state-metrics to be running (ste
 
 The `PROMETHEUS_TOKEN` in the Grafana secret must be a valid bearer token with access to the Thanos Querier.
 
-### 7. Alerting (optional)
-
-`alerting/trilio-quota-alerts.yaml` is a `PrometheusRule` CR with two quota-breach alerts (80% warning,
-100% critical), deployed into `trilio-monitoring` — not `openshift-user-workload-monitoring` — following
-the same namespace-exclusion reasoning as the "Namespace split" note above (unverified for
-`ruleNamespaceSelector` specifically, but the safer, consistent choice given that confirmed ServiceMonitor
-gotcha). Apply with:
-```bash
-oc apply -f alerting/trilio-quota-alerts.yaml
-```
-Alerts fire/show in Prometheus's own UI even with no Alertmanager route configured; wiring a notification
-receiver is a separate step.
-
 ## Key Conventions
 
 - **Namespace split**: exporters (`kube-state-metrics`, `openstack_exporter`, `sql_exporter`, `rabbitmq_exporter`) land in `trilio-monitoring`; Grafana and its dashboards land in `openshift-user-workload-monitoring`. Never apply a ServiceMonitor to `openshift-user-workload-monitoring` — see "Namespace split" above for why it would be silently ignored.
@@ -228,4 +256,3 @@ receiver is a separate step.
 - **ServiceMonitor scrape interval**: All exporters use 30s. Changing this also requires updating Prometheus retention or alerting rules if any exist.
 - **rabbitmq-exporter vhost filter**: `INCLUDE_VHOST=^(workloadmgr|dmapi)$` anchors the regex so only Trilio vhosts are scraped. Adjust if vhost names change.
 - **rabbitmq-exporter credentials**: The secret is not checked in with real values. Use `envsubst < rabbitmq-exporter-secret.yaml | oc apply -f -` to inject credentials at deploy time.
-- **Protected Instance info reconciliation**: the Backup Monitor dashboard's "Protected Instance info" panels (both Project and Cloud Level) no longer trust `workload_vms` alone. A VM only counts as Protected if it's both in an active workload (`trilio_workload_vm_info`/`trilio_workload_info`, `Deleted="0"`) *and* still exists in Nova (`openstack_nova_server_status`) — a VM deleted directly in OpenStack, bypassing Trilio, used to stay counted as Protected forever. The "Stale Protected VMs" table panel lists exactly which VMs this reconciliation excludes.
