@@ -280,8 +280,11 @@ spec:
   workloadmgr:
     confOverrides:
       # Parameters merged into /etc/triliovault-wlm/triliovault-wlm.conf, given as section -> parameter -> value. Uncomment and modify the below lines to add or override parameters.
-      # DEFAULT:
-      #   serial_vm_backup: true
+      DEFAULT:
+        # Number of S3 DeleteObjects requests one snapshot or workload delete keeps in flight (S3 backup targets only).
+        # Integer between 1 and 16. Default: 4
+        s3_delete_parallel_requests: 4
+        # serial_vm_backup: true
     policyOverrides:
       # Refer file policy-example.yaml for examples of overriding default policy rules. Uncomment and modify the below lines to override specific rules.
       # workload:workload_delete: rule:admin_api
