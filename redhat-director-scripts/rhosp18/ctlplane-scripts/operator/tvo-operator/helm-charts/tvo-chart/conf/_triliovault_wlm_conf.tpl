@@ -13,6 +13,11 @@ log_config_append = /etc/triliovault-wlm/wlm_logging.conf
 max_wait_for_upload = {{ .Values.common.max_wait_for_upload | default 48 }}
 neutron_api_insecure = false
 fail_on_qga_freeze_failure = {{ .Values.common.fail_on_qga_freeze_failure }}
+{{- $s3DeleteParallelRequests := toString .Values.common.s3_delete_parallel_requests }}
+{{- if not (and (regexMatch "^[0-9]+$" $s3DeleteParallelRequests) (ge (atoi $s3DeleteParallelRequests) 1) (le (atoi $s3DeleteParallelRequests) 16)) }}
+{{- fail (printf "common.s3_delete_parallel_requests must be an integer between 1 and 16, got %s" $s3DeleteParallelRequests) }}
+{{- end }}
+s3_delete_parallel_requests = {{ $s3DeleteParallelRequests }}
 
 osapi_workloads_listen_port = 8780
 region_name_for_services = "{{ .Values.keystone.common.region_name }}"

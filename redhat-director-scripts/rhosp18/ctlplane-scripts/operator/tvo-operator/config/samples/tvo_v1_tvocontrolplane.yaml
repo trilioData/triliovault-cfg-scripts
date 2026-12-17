@@ -8,6 +8,7 @@ spec:
   common:
     dmapi_workers: "16"
     fail_on_qga_freeze_failure: false
+    s3_delete_parallel_requests: 4
     memcached_servers: ""
     my_ip:
       host_interface: null

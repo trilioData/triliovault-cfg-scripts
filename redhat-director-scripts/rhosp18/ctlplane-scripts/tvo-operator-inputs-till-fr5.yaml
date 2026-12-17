@@ -45,6 +45,9 @@ spec:
     # Fail the snapshot when the QEMU guest agent filesystem freeze fails.
     # false (default) = log the failure and continue with a crash-consistent snapshot.
     fail_on_qga_freeze_failure: false
+    # Number of S3 DeleteObjects requests one snapshot or workload delete keeps in flight (S3 backup targets only).
+    # Integer between 1 and 16. Default: 4
+    s3_delete_parallel_requests: 4
     progress_tracking_update_interval: "1200"
     cinder_backend_lightos: false
     max_wait_for_upload: "48"
