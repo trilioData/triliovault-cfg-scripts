@@ -77,6 +77,7 @@ neutron_api_insecure = False
 
 ## Fail the snapshot when the QEMU guest agent filesystem freeze fails
 fail_on_qga_freeze_failure = {{ fail_on_qga_freeze_failure | default(false, true) | bool }}
+s3_delete_parallel_requests = {{ s3_delete_parallel_requests | int }}
 
 [global_job_scheduler]
 misfire_grace_time = 600

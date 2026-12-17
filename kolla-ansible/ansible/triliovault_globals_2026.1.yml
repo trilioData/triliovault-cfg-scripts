@@ -66,3 +66,7 @@ triliovault_image_registry_prefix: "{{ '' if (kolla_container_engine == 'docker'
 ## create an extra Ceph client with an 'aes' key and the SAME caps as the cinder
 ## client, and put its keyring in /etc/kolla/config/triliovault-datamover/
 ## (e.g. <cluster>.client.trilio-datamover.keyring). The aes256k keyring stays in use.
+
+## Number of S3 DeleteObjects requests one snapshot or workload delete keeps in flight (S3 backup targets only).
+## Integer between 1 and 16. Default: 4
+# s3_delete_parallel_requests: 4

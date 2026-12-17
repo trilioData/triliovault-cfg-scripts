@@ -39,6 +39,7 @@ applications:
     options:
       api-workers: 2
       debug: false
+      s3-delete-parallel-requests: 4
     resources:
       trilio-wlm-image: docker.io/trilio/trilio-wlm-canonical:6.2.1-maint-1-2024.1
 

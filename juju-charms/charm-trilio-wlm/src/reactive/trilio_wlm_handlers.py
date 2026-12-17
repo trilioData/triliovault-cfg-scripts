@@ -140,6 +140,10 @@ def run_trilio_install_upgrade_packages(packages):
 @reactive.when("amqp.available")
 def render_config(*args):
     """Render the configuration for the charm when all the interfaces are available."""
+    if not trilio_wlm.s3_delete_parallel_requests_valid():
+        hookenv.log(trilio_wlm.S3_DELETE_PARALLEL_REQUESTS_ERROR, level=hookenv.ERROR)
+        status_set('blocked', trilio_wlm.S3_DELETE_PARALLEL_REQUESTS_ERROR)
+        return
 
     with charm.provide_charm_instance() as charm_class:
         packages_to_install = TrilioWLMBaseCharm().base_packages
@@ -292,6 +296,7 @@ def render_wlm_and_dms_configs(*args):
             'region': charm_config.get('region', 'RegionOne'),
             'progress_tracking_update_interval': charm_config.get('progress-tracking-update-interval', 1200),
             'fail_on_qga_freeze_failure': charm_config.get('fail-on-qga-freeze-failure', False),
+            's3_delete_parallel_requests': charm_config.get('s3-delete-parallel-requests', 4),
             'client_retry_limit': 5,
             'misfire_grace_time': 10,
             'process_timeout': 300,

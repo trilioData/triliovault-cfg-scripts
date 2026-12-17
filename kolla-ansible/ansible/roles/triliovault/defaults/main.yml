@@ -463,6 +463,8 @@ cinder_http_retries: '10'
 ## false (default) = log the failure and continue with a crash-consistent snapshot.
 fail_on_qga_freeze_failure: false
 
+s3_delete_parallel_requests: 4
+
 ##################
 # DMS (Trilio Dynamic Mount Service)
 ##################
