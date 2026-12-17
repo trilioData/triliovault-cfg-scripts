@@ -185,6 +185,11 @@ def ghost_share(*args):
 def update_trilio(*args):
     """Run setup after Trilio upgrade.
     """
+    if not charm.openstack.trilio_wlm.s3_delete_parallel_requests_valid():
+        hookenv.function_fail(
+            charm.openstack.trilio_wlm.S3_DELETE_PARALLEL_REQUESTS_ERROR)
+        return
+
     with charms_openstack.charm.provide_charm_instance() as trilio_wlm_charm:
         interfaces = ["shared-db", "amqp"]
         endpoints = [

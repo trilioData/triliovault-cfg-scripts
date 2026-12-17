@@ -175,6 +175,13 @@ parameters:
     description: Mapping of triliovault node -> NFS share. Typically set
                  via parameter_defaults in the resource registry.
     type: json
+  TrilioS3DeleteParallelRequests:
+    default: 4
+    description: Number of S3 DeleteObjects requests one snapshot or workload delete keeps in flight
+    type: number
+    constraints:
+      - range: {min: 1, max: 16}
+        description: TrilioS3DeleteParallelRequests must be an integer between 1 and 16
   TrusteeRole: 
     default: 'creator'	
     description: This is the role to allow using triliovault features 
@@ -260,6 +267,7 @@ outputs:
         trilio::wlmapi::user_domain_name: {get_param: TriliovaultKeystoneUserDomainName}
         trilio::wlmapi::project_domain_name: {get_param: TriliovaultKeystoneUserDomainName}
         trilio::wlmapi::trustee_role: { get_param: TrusteeRole }
+        trilio::wlmapi::s3_delete_parallel_requests: { get_param: TrilioS3DeleteParallelRequests }
         trilio::wlmapi::auth_host_internal: {get_param: [EndpointMap, KeystoneInternal, host] }
         trilio::wlmapi::auth_port_internal: {get_param: [EndpointMap, KeystoneInternal, port] }
         trilio::wlmapi::auth_protocol_internal: {get_param: [EndpointMap, KeystoneInternal, protocol] }

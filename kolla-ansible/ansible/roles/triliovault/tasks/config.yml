@@ -1,5 +1,14 @@
 ---
 
+- name: triliovault - Validate s3_delete_parallel_requests
+  assert:
+    that:
+      - s3_delete_parallel_requests | string is match('^[0-9]+$')
+      - s3_delete_parallel_requests | int >= 1
+      - s3_delete_parallel_requests | int <= 16
+    fail_msg: "s3_delete_parallel_requests must be an integer between 1 and 16, got '{{ s3_delete_parallel_requests }}'"
+  run_once: true
+
 - name: triliovault - Load rbd module
   include_role:
     name: module-load

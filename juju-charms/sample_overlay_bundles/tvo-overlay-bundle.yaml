@@ -59,6 +59,7 @@ applications:
       triliovault-pkg-source: *pkg-source
       openstack-origin: *openstack-origin
       trustee-role: creator,member
+      s3-delete-parallel-requests: 4
     to:
       - 'lxd:1'
 
