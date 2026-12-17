@@ -56,6 +56,7 @@ class trilio::wlmapi (
   $interface                       = 'internal',
   $trustee_role                    = 'creator',
   $vault_data_dir                  = "/var/lib/nova/triliovault-mounts",
+  $s3_delete_parallel_requests     = 4,
   $backup_targets                  = [],
   $auth_host_internal              = undef,
   $auth_port_internal              = undef,

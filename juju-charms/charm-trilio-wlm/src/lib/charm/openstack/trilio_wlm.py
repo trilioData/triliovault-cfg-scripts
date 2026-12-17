@@ -25,6 +25,16 @@ import charms.reactive as reactive
 
 charms_openstack.plugins.trilio.make_trilio_handlers()
 
+S3_DELETE_PARALLEL_REQUESTS_ERROR = (
+    "s3-delete-parallel-requests must be an integer between 1 and 16"
+)
+
+
+def s3_delete_parallel_requests_valid():
+    value = hookenv.config('s3-delete-parallel-requests')
+    return (isinstance(value, int) and not isinstance(value, bool)
+            and 1 <= value <= 16)
+
 
 def _get_internal_url(identity_service, service):
     ep_catalog = identity_service.relation.endpoint_checksums()
@@ -347,6 +357,8 @@ class TrilioWLMBaseCharm(charms_openstack.plugins.TrilioVaultCharm):
         return hookenv.leader_get("trusted")
 
     def custom_assess_status_check(self):
+        if not s3_delete_parallel_requests_valid():
+            return 'blocked', S3_DELETE_PARALLEL_REQUESTS_ERROR
         return None, None
 
 

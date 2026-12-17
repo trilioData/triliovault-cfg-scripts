@@ -47,6 +47,10 @@ parameter_defaults:
 
    TrusteeRole: "creator,member"
 
+   ## Number of S3 DeleteObjects requests one snapshot or workload delete keeps in flight (S3 backup targets only).
+   ## Integer between 1 and 16. Default: 4
+   TrilioS3DeleteParallelRequests: 4
+
    
 
 

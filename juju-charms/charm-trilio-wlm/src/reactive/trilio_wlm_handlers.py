@@ -213,6 +213,11 @@ def render_wlm_and_dms_configs(*args):
     reactive hook-dispatch loop, so this handler would otherwise not run
     again until some later hook fires — TVAULT-7521).
     """
+    if not trilio_wlm.s3_delete_parallel_requests_valid():
+        hookenv.log(trilio_wlm.S3_DELETE_PARALLEL_REQUESTS_ERROR, level=hookenv.ERROR)
+        status_set('blocked', trilio_wlm.S3_DELETE_PARALLEL_REQUESTS_ERROR)
+        return
+
     haproxy_port = 8780
     api_port = determine_api_port(haproxy_port, singlenode_mode=True)
 
@@ -292,6 +297,7 @@ def render_wlm_and_dms_configs(*args):
             'region': charm_config.get('region', 'RegionOne'),
             'progress_tracking_update_interval': charm_config.get('progress-tracking-update-interval', 1200),
             'fail_on_qga_freeze_failure': charm_config.get('fail-on-qga-freeze-failure', False),
+            's3_delete_parallel_requests': charm_config.get('s3-delete-parallel-requests', 4),
             'client_retry_limit': 5,
             'misfire_grace_time': 10,
             'process_timeout': 300,

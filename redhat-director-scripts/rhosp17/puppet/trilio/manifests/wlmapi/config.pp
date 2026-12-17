@@ -1,6 +1,10 @@
 class trilio::wlmapi::config inherits trilio::wlmapi {
     tag 'wlmapiconfig'
 
+      unless "${s3_delete_parallel_requests}" =~ /^([1-9]|1[0-6])$/ {
+        fail("s3_delete_parallel_requests must be an integer between 1 and 16, got '${s3_delete_parallel_requests}'")
+      }
+
       $oslomsg_rpc_use_ssl_real = sprintf('%s', bool2num(str2bool($oslomsg_rpc_use_ssl)))
       $oslomsg_notify_use_ssl_real = sprintf('%s', bool2num(str2bool($oslomsg_notify_use_ssl)))
 

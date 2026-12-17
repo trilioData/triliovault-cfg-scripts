@@ -93,6 +93,19 @@ config:
       type: int
       default: 2
       description: Number of wlm-workloads worker processes
+    s3-delete-parallel-requests:
+      type: int
+      default: 4
+      description: |
+        How many S3 DeleteObjects requests (up to 1000 objects each) one
+        snapshot or workload delete keeps in flight at once. Applies to
+        user-requested deletes and to retention freeing expired backup chains,
+        on S3 backup targets only; NFS targets are not affected. 1 sends the
+        requests one at a time. Each request in flight uses one connection to
+        the S3 endpoint. Must be an integer between 1 and 16.
+        NOTE: changing this on a running deployment rewrites
+        triliovault-wlm.conf but does not restart the WLM services - restart
+        them for the new value to take effect.
     debug:
       type: boolean
       default: false

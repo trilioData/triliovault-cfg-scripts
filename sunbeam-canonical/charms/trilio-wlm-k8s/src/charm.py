@@ -580,6 +580,13 @@ class TrilioWlmK8sCharm(ops.CharmBase):
             self.unit.status = ops.WaitingStatus(f"Waiting for: {', '.join(missing)}")
             return
 
+        s3_delete_parallel_requests = self.config["s3-delete-parallel-requests"]
+        if not 1 <= s3_delete_parallel_requests <= 16:
+            self.unit.status = ops.BlockedStatus(
+                "s3-delete-parallel-requests must be an integer between 1 and 16"
+            )
+            return
+
         self._write_config(container)
         self._write_dms_client_config(container)
         self._write_ca_cert(container)
@@ -1111,6 +1118,7 @@ class TrilioWlmK8sCharm(ops.CharmBase):
             "transport_url": transport_url,
             "api_workers": self.config["api-workers"],
             "workloads_workers": self.config["workloads-workers"],
+            "s3_delete_parallel_requests": self.config["s3-delete-parallel-requests"],
             "glance_production_api_servers": self.config["glance-endpoint"],
             "auth_url": auth_url,
             "cinder_production_endpoint_template": self.config["cinder-endpoint"],
