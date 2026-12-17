@@ -14,9 +14,11 @@ limitations under the License.
 
 {{- if .Values.manifests.configmap_etc }}
 {{- $envAll := . }}
+{{- if hasKey .Values.conf.wlm.DEFAULT "s3_delete_parallel_requests" }}
 {{- $s3DeleteParallelRequests := toString .Values.conf.wlm.DEFAULT.s3_delete_parallel_requests }}
 {{- if not (regexMatch "^([1-9]|1[0-6])$" $s3DeleteParallelRequests) }}
 {{- fail (printf "conf.wlm.DEFAULT.s3_delete_parallel_requests must be between 1 and 16, got %s" $s3DeleteParallelRequests) }}
+{{- end }}
 {{- end }}
 
 {{/* **********************************************************************
