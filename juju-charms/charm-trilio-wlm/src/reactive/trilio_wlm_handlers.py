@@ -140,6 +140,10 @@ def run_trilio_install_upgrade_packages(packages):
 @reactive.when("amqp.available")
 def render_config(*args):
     """Render the configuration for the charm when all the interfaces are available."""
+    if not trilio_wlm.s3_delete_parallel_requests_valid():
+        hookenv.log(trilio_wlm.S3_DELETE_PARALLEL_REQUESTS_ERROR, level=hookenv.ERROR)
+        status_set('blocked', trilio_wlm.S3_DELETE_PARALLEL_REQUESTS_ERROR)
+        return
 
     with charm.provide_charm_instance() as charm_class:
         packages_to_install = TrilioWLMBaseCharm().base_packages
@@ -213,11 +217,6 @@ def render_wlm_and_dms_configs(*args):
     reactive hook-dispatch loop, so this handler would otherwise not run
     again until some later hook fires — TVAULT-7521).
     """
-    if not trilio_wlm.s3_delete_parallel_requests_valid():
-        hookenv.log(trilio_wlm.S3_DELETE_PARALLEL_REQUESTS_ERROR, level=hookenv.ERROR)
-        status_set('blocked', trilio_wlm.S3_DELETE_PARALLEL_REQUESTS_ERROR)
-        return
-
     haproxy_port = 8780
     api_port = determine_api_port(haproxy_port, singlenode_mode=True)
 
