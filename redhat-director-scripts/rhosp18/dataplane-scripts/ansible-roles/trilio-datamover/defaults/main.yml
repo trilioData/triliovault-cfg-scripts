@@ -22,6 +22,9 @@ cinder_backend_lightos: false
 ## Do we need this parameter? Check datamover conf.
 cinder_http_retries: "10"
 triliovault_datamover_malloc_tuning_enabled: false
+triliovault_datamover_malloc_arena_max: "2"
+triliovault_datamover_malloc_mmap_threshold: "1048576"
+triliovault_datamover_malloc_trim_threshold: "1048576"
 
 ## Images
 triliovault_datamover_image: "docker.io/trilio/trilio-datamover:6.0.0-stable-19-rhosp18.0"
