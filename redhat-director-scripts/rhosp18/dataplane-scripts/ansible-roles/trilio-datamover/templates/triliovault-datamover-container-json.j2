@@ -7,6 +7,11 @@
     "net": "host",
     "ipc": "host",
     "environment": {
+{% if triliovault_datamover_malloc_tuning_enabled | bool %}
+{% for name, value in [('MALLOC_ARENA_MAX', triliovault_datamover_malloc_arena_max), ('MALLOC_MMAP_THRESHOLD_', triliovault_datamover_malloc_mmap_threshold), ('MALLOC_TRIM_THRESHOLD_', triliovault_datamover_malloc_trim_threshold)] if value is not none and value | string | length > 0 %}
+        "{{ name }}":{{ value | string | to_json }},
+{% endfor %}
+{% endif %}
         "KOLLA_CONFIG_STRATEGY":"COPY_ALWAYS"
     },
     "volumes": [
