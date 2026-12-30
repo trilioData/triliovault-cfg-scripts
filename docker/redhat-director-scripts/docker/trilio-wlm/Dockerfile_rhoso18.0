@@ -28,24 +28,24 @@ RUN dnf config-manager \
 #--enable rhoso-18-beta-for-rhel-9-x86_64-rpms \
   
 ## Epel repo is needed for ntfs-3g package
-RUN dnf install --releasever 9.6 -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm \
+RUN dnf install --releasever 9.8 -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm \
     && sed -i 's/\$releasever/9/g' /etc/yum.repos.d/epel.repo \
     && dnf config-manager --disable epel-cisco-openh264
-RUN dnf install --releasever 9.6 -y ntfs-3g python3-pyvmomi
+RUN dnf install --releasever 9.8 -y ntfs-3g python3-pyvmomi
 
 ## Enable openstack-17.1-for-rhel-9-x86_64-rpms for eventlet install
 RUN dnf config-manager --enable openstack-17.1-for-rhel-9-x86_64-rpms
-RUN dnf -y --releasever 9.6 install python3-s3fuse-plugin-el9 nbdkit trilio-streaming-tools-el9
+RUN dnf -y --releasever 9.8 install python3-s3fuse-plugin-el9 nbdkit trilio-streaming-tools-el9
 RUN dnf config-manager --disable openstack-17.1-for-rhel-9-x86_64-rpms
 
-RUN dnf erase --releasever 9.6 -y epel-release
+RUN dnf erase --releasever 9.8 -y epel-release
 
 RUN dnf config-manager --enable openstack-17-for-rhel-9-x86_64-rpms
-RUN dnf install --releasever 9.6 python3-editor python3-pymongo -y 
+RUN dnf install --releasever 9.8 python3-editor python3-pymongo -y 
 RUN dnf config-manager --disable openstack-17-for-rhel-9-x86_64-rpms
 
 ## Install dependencies
-RUN dnf --releasever 9.6 -y install openstack-nova-common python3-nova python3-novaclient udev \
+RUN dnf --releasever 9.8 -y install openstack-nova-common python3-nova python3-novaclient udev \
   fuse python3-neutronclient python3-retrying python3-cryptography \
   python3-devel libxslt-devel swig python3-pip python3-glanceclient fuse-libs \
   pacemaker-remote resource-agents pcs mysql parted httpd mod_ssl
@@ -56,12 +56,12 @@ RUN curl -o /usr/local/bin/rabbitmqadmin https://raw.githubusercontent.com/rabbi
 RUN pip3 install --upgrade pip && pip3 install igraph && pip3 install namedatomiclock azure-storage-blob==12.25.1 azure-core loguru
 
 ## Install Triliovault wlm packages
-RUN dnf -y --releasever 9.6 install python3-workloadmgr-el9 python3-workloadmgrclient-el9  python3-contegoclient-el9 python3-trilio-dms-el9
+RUN dnf -y --releasever 9.8 install python3-workloadmgr-el9 python3-workloadmgrclient-el9  python3-contegoclient-el9 python3-trilio-dms-el9
 
 
 
 ## Install important security patches
-RUN dnf -y --releasever 9.6 update-minimal --security --sec-severity=Important --sec-severity=Critical --exclude=python3-libvirt --nobest
+RUN dnf -y --releasever 9.8 update-minimal --security --sec-severity=Important --sec-severity=Critical --exclude=python3-libvirt --nobest
 
 
 ## Nova user changes
